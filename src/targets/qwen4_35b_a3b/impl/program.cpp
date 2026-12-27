@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 namespace ninfer::targets::qwen4_35b_a3b {
 namespace {
@@ -348,14 +349,51 @@ public:
         const auto budget=options.prefix_cache_tokens/options.max_concurrency;
         const auto pages=[](std::size_t n){return (n+63)/64*64;};
         if(checkpoints.empty() || retained_ids.empty() || pages(retained_ids.size())>budget)return;
-        auto tokens=pages(retained_ids.size()),states=checkpoints.size();
-        for(const auto& branch:branches){tokens+=pages(branch.ids.size());states+=branch.path.size();}
-        while(!branches.empty() && (tokens>budget || states>prefix_image_limit)){
-            tokens-=pages(branches.front().ids.size());states-=branches.front().path.size();
-            branches.erase(branches.begin());
+        // Archive only two interior checkpoints near the prompt tail instead of
+        // the full dense grid. Interior checkpoints carry prompt.ids[frontier]
+        // as `next` and match continuation prompts reliably; skipping the final
+        // checkpoint avoids its greedy-only anchor rule.
+        std::vector<PrefixCheckpoint> archived;
+        if(checkpoints.size()>=3){
+            archived.push_back(checkpoints[checkpoints.size()-3]);
+            archived.push_back(checkpoints[checkpoints.size()-2]);
+        }else if(checkpoints.size()==2){
+            archived.push_back(checkpoints.front());
+        }else{
+            archived=checkpoints;
         }
-        materialize_edges(checkpoints,retained_ids.size());
-        branches.push_back({retained_ids,retained_identity,checkpoints});
+        // Edges must span adjacent retained checkpoints in the thinned path.
+        for(auto& node:archived)node.edge.reset();
+        const std::size_t incoming_tokens=pages(retained_ids.size());
+        // Count unique archived checkpoint images separately from the lane's
+        // active checkpoint working set: active checkpoints already have their
+        // own prefix_image_limit budget, and sibling branches share images.
+        const auto measure=[&](){
+            std::unordered_set<const std::byte*> images;
+            std::size_t tokens=0;
+            for(const auto& branch:branches){
+                tokens+=pages(branch.ids.size());
+                for(const auto& node:branch.path)if(node.image)images.insert(node.image.get());
+            }
+            return std::pair<std::size_t,std::size_t>{tokens,images.size()};
+        };
+        std::size_t evicted=0;
+        while(!branches.empty()){
+            const auto [tokens,states]=measure();
+            if(tokens+incoming_tokens<=budget && states<=prefix_image_limit)break;
+            // Evict the shortest archived branch first: recomputing it costs far
+            // less prefill than evicting a long conversation prefix.
+            auto shortest=branches.begin();
+            for(auto it=branches.begin();it!=branches.end();++it)
+                if(it->ids.size()<shortest->ids.size())shortest=it;
+            branches.erase(shortest);
+            ++evicted;
+        }
+        materialize_edges(archived,retained_ids.size());
+        branches.push_back({retained_ids,retained_identity,std::move(archived)});
+        if(evicted||branches.size()>1)
+            std::fprintf(stderr,"[ninfer-qwen4] prefix archive: branches=%zu tokens_in=%zu evicted=%zu\n",
+                         branches.size(),incoming_tokens,evicted);
     }
     void fork_prefix(const PreparedPrompt& next,const runtime::ResolvedExecutionOptions& exec,std::size_t reuse){
         // Save the selected path before FIFO eviction. Restoring a sibling
