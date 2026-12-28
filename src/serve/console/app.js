@@ -29,13 +29,18 @@
     chats: [],
     activeId: null,
     streaming: false,
+    aborted: false,
+    abort: null,
+    queued: [],
     pendingImages: [],
     poll: null,
     reqShowAll: false,
     lastBubblePaint: 0,
+    userScrolledUp: false,
+    chatQuery: "",
     settings: {
       apiKey: "", temperature: 0.6, topP: 0.8, topK: 20,
-      maxTokens: 4096, effort: "none", stream: true,
+      maxTokens: 4096, effort: "none", stream: true, seed: "",
     },
   };
 
@@ -50,6 +55,46 @@
     try { localStorage.setItem("ninfer." + key, JSON.stringify(value)); } catch (e) {}
   }
   function uid() { return Math.random().toString(36).slice(2, 10); }
+
+  // 提示用 toast 堆在右下角自动消退，不打断操作；alert 只留给必须确认的对话框。
+  function toast(kind, title, text = "", ms = 3600) {
+    const stack = $("toasts");
+    const el = document.createElement("div");
+    el.className = `toast toast--${kind}`;
+    const head = document.createElement("div");
+    head.className = "toast-title";
+    head.textContent = title;
+    el.appendChild(head);
+    if (text) {
+      const body = document.createElement("div");
+      body.className = "toast-text";
+      body.textContent = text;
+      el.appendChild(body);
+    }
+    stack.appendChild(el);
+    while (stack.children.length > 4) stack.firstElementChild.remove();
+    setTimeout(() => {
+      el.classList.add("toast-out");
+      setTimeout(() => el.remove(), 260);
+    }, ms);
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  function openImagePreview(src) {
+    const dlg = $("imgPreview");
+    dlg.querySelector("img").src = src;
+    dlg.showModal();
+  }
 
   // ------------------------------------------------------------------ chat
   function activeChat() {
@@ -91,27 +136,102 @@
     return html;
   }
 
+  // 会话按最后活动时间分组（对齐 Strata 侧栏的分组列表），搜索按标题过滤。
+  function chatLastTs(c) {
+    const msgs = c.messages || [];
+    return (msgs.length ? msgs[msgs.length - 1].ts : 0) || c.ts || 0;
+  }
+  function isSameDay(ts, now) {
+    const a = new Date(ts), b = new Date(now);
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
   function renderChatList() {
     const list = $("chatList");
-    if (!state.chats.length) {
-      list.innerHTML = '<div class="hint" style="padding:10px">还没有会话</div>';
+    const q = state.chatQuery.trim().toLowerCase();
+    const chats = state.chats.filter((c) => !q || (c.title || "").toLowerCase().includes(q));
+    if (!chats.length) {
+      list.innerHTML = `<div class="hint" style="padding:10px">${q ? "没有匹配的会话" : "还没有会话"}</div>`;
       return;
     }
-    list.innerHTML = state.chats.map((c) => `
+    const now = Date.now();
+    const day = 86400000;
+    const groups = [
+      { label: "今天", items: chats.filter((c) => isSameDay(chatLastTs(c), now)) },
+      { label: "最近 7 天", items: chats.filter((c) => !isSameDay(chatLastTs(c), now) && now - chatLastTs(c) < 7 * day) },
+      { label: "最近 30 天", items: chats.filter((c) => now - chatLastTs(c) >= 7 * day && now - chatLastTs(c) < 30 * day) },
+      { label: "更早", items: chats.filter((c) => now - chatLastTs(c) >= 30 * day) },
+    ];
+    const itemHtml = (c) => `
       <div class="chat-item ${c.id === state.activeId ? "active" : ""}" data-id="${esc(c.id)}">
         <span>${esc(c.title || "新对话")}</span>
-        <button class="del-chat" data-id="${esc(c.id)}" title="删除">×</button>
-      </div>`).join("");
+        <button class="rename-chat" data-id="${esc(c.id)}" title="重命名" aria-label="重命名会话">✎</button>
+        <button class="del-chat" data-id="${esc(c.id)}" title="删除" aria-label="删除会话">×</button>
+      </div>`;
+    list.innerHTML = groups
+      .filter((g) => g.items.length)
+      .map((g) => `<div class="chat-group">${esc(g.label)}</div>${g.items.map(itemHtml).join("")}`)
+      .join("");
   }
 
+  // 行内重命名：Enter 或失焦保存，Esc 放弃；对齐 Strata 侧栏的改名交互。
+  function startRename(item, chat) {
+    const span = item.querySelector("span");
+    if (!span || item.querySelector(".chat-rename-input")) return;
+    const input = document.createElement("input");
+    input.className = "chat-rename-input";
+    input.value = chat.title || "新对话";
+    input.setAttribute("aria-label", "会话名称");
+    span.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const commit = (keep) => {
+      if (done) return;
+      done = true;
+      if (keep) {
+        const value = input.value.trim();
+        if (value) { chat.title = value.slice(0, 40); persistChats(); }
+      }
+      renderChatList();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); commit(true); }
+      else if (e.key === "Escape") { e.preventDefault(); commit(false); }
+    });
+    input.addEventListener("blur", () => commit(true));
+    input.addEventListener("click", (e) => e.stopPropagation());
+  }
+
+  // 消息流是居中阅读列（chat-col），滚动容器是 chat-scroll；用户上翻后停止自动跟随。
+  function isNearBottom() {
+    const el = $("chatScroll");
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+  }
+  function scrollChatToBottom(force) {
+    const el = $("chatScroll");
+    if (!el) return;
+    if (force || !state.userScrolledUp) el.scrollTop = el.scrollHeight;
+    updateJumpLatest();
+  }
+  function updateJumpLatest() {
+    const btn = $("jumpLatest");
+    if (!btn) return;
+    const box = $("messages");
+    const hasMessages = box && box.querySelector(".msg");
+    btn.hidden = !hasMessages || isNearBottom();
+  }
   function renderMessages() {
     const box = $("messages");
     const chat = state.chats.find((c) => c.id === state.activeId);
-    if (!chat || !chat.messages.length) {
+    const empty = !chat || !chat.messages.length;
+    $("chatMain").classList.toggle("empty", empty);
+    if (empty) {
       box.innerHTML = `<div class="empty-state">
         <h2>ninfer 控制台</h2>
         <p>本地推理服务的对话与监控面板。<br>数据全部来自 ${esc(state.overview?.machine?.host || "显卡主机")} 上运行的服务。</p>
       </div>`;
+      state.userScrolledUp = false;
+      scrollChatToBottom(true);
       return;
     }
     box.innerHTML = chat.messages.map((m) => {
@@ -119,13 +239,15 @@
         ? `<details class="reasoning" ${state.streaming && m === chat.messages[chat.messages.length - 1] ? "open" : ""}>
              <summary>思考过程</summary><div>${renderText(m.reasoning)}</div></details>`
         : "";
+      const stopped = m.interrupted ? `<span class="tag stopped">已中断</span>` : "";
       return `<div class="msg ${m.role === "user" ? "user" : "assistant"}" id="msg-${esc(m.id || "")}">
-        <div class="msg-head"><strong>${m.role === "user" ? "你" : "ninfer"}</strong>
+        <div class="msg-head"><strong>${m.role === "user" ? "你" : "ninfer"}</strong>${stopped}
           <span>${m.ts ? new Date(m.ts).toLocaleTimeString("zh-CN", { hour12: false }) : ""}</span></div>
         <div class="msg-body">${reasoning}<div class="msg-content">${renderText(m.content)}</div></div>
       </div>`;
     }).join("");
-    box.scrollTop = box.scrollHeight;
+    state.userScrolledUp = false;
+    scrollChatToBottom(true);
   }
 
   function paintBubble(msg) {
@@ -134,8 +256,7 @@
     const reasoning = msg.reasoning
       ? `<details class="reasoning" open><summary>思考过程</summary><div>${renderText(msg.reasoning)}</div></details>` : "";
     node.innerHTML = reasoning + `<div class="msg-content">${renderText(msg.content)}</div>`;
-    const box = $("messages");
-    box.scrollTop = box.scrollHeight;
+    scrollChatToBottom(false);
   }
 
   function syncSettings() {
@@ -147,6 +268,7 @@
     $("topP").value = s.topP;
     $("topK").value = s.topK;
     $("maxTokens").value = s.maxTokens;
+    $("seed").value = s.seed ?? "";
     $("streamChk").checked = s.stream;
     $("temperatureOut").textContent = Number(s.temperature).toFixed(2);
     $("topPOut").textContent = Number(s.topP).toFixed(2);
@@ -172,36 +294,114 @@
     // Qwen3.8 只有 none / low / medium / xhigh 四档；high、max 会被服务端归一为 xhigh，
     // 这里直接发送真实档位，避免界面上出现模型并不支持的选项。
     payload.reasoning_effort = s.effort || "none";
+    // 种子：留空表示随机。服务端只在请求携带 seed 时固定它（openai_schema 读取 seed）。
+    const seedRaw = String(s.seed ?? "").trim();
+    if (seedRaw !== "" && Number.isFinite(Number(seedRaw)) && Number(seedRaw) >= 0) {
+      payload.seed = Math.min(Math.floor(Number(seedRaw)), Number.MAX_SAFE_INTEGER);
+    }
     const model = state.overview?.health?.model;
     if (model) payload.model = model;
     return payload;
   }
 
-  async function sendMessage() {
-    if (state.streaming) return;
+  function buildUserContent(text, images) {
+    if (!images.length) return text;
+    const content = [];
+    if (text) content.push({ type: "text", text });
+    for (const url of images) content.push({ type: "image_url", image_url: { url } });
+    return content;
+  }
+
+  function resetPrompt() {
+    const p = $("prompt");
+    p.value = "";
+    p.style.height = "auto";
+  }
+
+  function updateComposerNote() {
+    $("composerNote").textContent = state.pendingImages.length
+      ? `已附加 ${state.pendingImages.length} 张图片 · Enter 发送`
+      : "Enter 发送 · Shift+Enter 换行 · 可选择图片";
+  }
+
+  function renderAttachPreview() {
+    const box = $("attachPreview");
+    if (!state.pendingImages.length) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = state.pendingImages.map((url, i) => `
+      <div class="attach-thumb">
+        <img src="${esc(url)}" alt="附件 ${i + 1}" title="点击放大">
+        <button type="button" class="attach-remove" data-index="${i}" title="移除" aria-label="移除附件 ${i + 1}">×</button>
+      </div>`).join("");
+  }
+
+  function renderQueueChip() {
+    const chip = $("queueChip");
+    chip.hidden = !state.queued.length;
+    if (!state.queued.length) return;
+    $("queueChipText").textContent = `已排队 ${state.queued.length} 条消息`;
+    // 生成中队列会自动续发，只有停止后才需要手动「立即发送」。
+    $("queueChipSend").hidden = state.streaming;
+  }
+
+  function setSendBusy(busy) {
+    // 发送是圆形图标按钮：忙时禁用并给出提示，停止按钮单独出现。
+    const btn = $("sendBtn");
+    btn.disabled = busy;
+    btn.classList.toggle("busy", busy);
+    btn.title = busy ? "生成中" : "发送";
+    btn.setAttribute("aria-label", btn.title);
+    $("stopBtn").hidden = !busy;
+  }
+
+  function handleComposerSubmit() {
     const text = $("prompt").value.trim();
     if (!text && !state.pendingImages.length) return;
-
-    const chat = activeChat();
-    let content = text;
-    if (state.pendingImages.length) {
-      content = [];
-      if (text) content.push({ type: "text", text });
-      for (const url of state.pendingImages) content.push({ type: "image_url", image_url: { url } });
+    if (state.streaming) {
+      // 对齐 Strata「模型回复中」的行为：新消息先入队，当前回复结束后自动发送。
+      state.queued.push({ chatId: state.activeId, text, images: state.pendingImages.slice() });
+      resetPrompt();
+      state.pendingImages = [];
+      renderAttachPreview();
+      updateComposerNote();
+      renderQueueChip();
+      toast("info", "已加入队列", "当前回复结束后自动发送");
+      return;
     }
-    chat.messages.push({ id: uid(), role: "user", content, ts: Date.now() });
+    submitMessage(activeChat(), text, state.pendingImages.slice());
+    state.pendingImages = [];
+    renderAttachPreview();
+    updateComposerNote();
+  }
+
+  async function flushQueue() {
+    const entry = state.queued.shift();
+    renderQueueChip();
+    if (!entry) return;
+    const chat = state.chats.find((c) => c.id === entry.chatId) || activeChat();
+    await submitMessage(chat, entry.text, entry.images || []);
+  }
+
+  async function submitMessage(chat, text, images) {
+    if (state.streaming) return;
+    chat.messages.push({ id: uid(), role: "user", content: buildUserContent(text, images), ts: Date.now() });
     if (chat.messages.length === 1) chat.title = (text || "图片会话").slice(0, 26);
     const reply = { id: uid(), role: "assistant", content: "", reasoning: "", ts: Date.now() };
     chat.messages.push(reply);
 
-    $("prompt").value = "";
-    state.pendingImages = [];
+    resetPrompt();
     state.streaming = true;
-    $("sendBtn").disabled = true;
-    $("sendBtn").textContent = "生成中";
+    setSendBusy(true);
     persistChats();
     renderChatList();
     renderMessages();
+
+    const controller = new AbortController();
+    state.abort = controller;
 
     try {
       const headers = { "Content-Type": "application/json" };
@@ -217,6 +417,7 @@
         method: "POST",
         headers,
         body: JSON.stringify(buildPayload(chat)),
+        signal: controller.signal,
       });
       if (!response.ok) {
         let detail = "";
@@ -266,14 +467,164 @@
       paintBubble(reply);
       refreshOverview();
     } catch (err) {
-      reply.content += `\n\n[请求失败] ${err.message}`;
-      paintBubble(reply);
+      if (err && err.name === "AbortError") {
+        // 停止按钮中断了 fetch；服务端检测到连接断开后会取消对应请求。
+        reply.interrupted = true;
+        toast("warn", "已停止生成", "已输出的内容保留，服务端会取消该请求");
+      } else {
+        reply.content += `\n\n[请求失败] ${err.message}`;
+      }
+      if (reply.interrupted) renderMessages();
+      else paintBubble(reply);
     } finally {
       state.streaming = false;
-      $("sendBtn").disabled = false;
-      $("sendBtn").textContent = "发送";
+      state.abort = null;
+      setSendBusy(false);
       persistChats();
+      if (state.aborted) {
+        // 手动停止后不自动续发队列，由用户通过队列条决定「立即发送」或取消。
+        state.aborted = false;
+        renderQueueChip();
+      } else {
+        flushQueue();
+      }
     }
+  }
+
+  // 从本控制台导出的 Markdown 解析回会话（对齐 Strata 的「从导出恢复会话」）。
+  function parseWhen(header) {
+    const m = header.match(/(\d{4}\/\d{1,2}\/\d{1,2}[ ,]\d{1,2}:\d{2}(?::\d{2})?)/);
+    if (!m) return Date.now();
+    const t = Date.parse(m[1].replace(" ", "T"));
+    return Number.isFinite(t) ? t : Date.now();
+  }
+  function parseChatMarkdown(text, fallbackName) {
+    let title = (fallbackName || "").replace(/\.(md|markdown)$/i, "").slice(0, 40) || "导入的会话";
+    const messages = [];
+    let cur = null;
+    let inReasoning = false;
+    for (const line of String(text).split(/\r?\n/)) {
+      const h1 = line.match(/^#\s+(.+)$/);
+      if (h1 && !cur) { title = h1[1].trim().slice(0, 40) || title; continue; }
+      const h2 = line.match(/^##\s+(你|ninfer)(.*)$/);
+      if (h2) {
+        if (cur) messages.push(cur);
+        cur = {
+          id: uid(), role: h2[1] === "你" ? "user" : "assistant",
+          content: "", reasoning: "", ts: parseWhen(h2[2]),
+          interrupted: /已中断/.test(h2[2]),
+        };
+        inReasoning = false;
+        continue;
+      }
+      if (!cur) continue;
+      if (line.trim() === "**思考过程**") { inReasoning = true; continue; }
+      if (inReasoning) {
+        if (!line.trim()) continue; // 思考块内的空行：保持状态，不结束引用块
+        const quote = line.match(/^>\s?(.*)$/);
+        if (quote) { cur.reasoning += (cur.reasoning ? "\n" : "") + quote[1]; continue; }
+        inReasoning = false;
+      }
+      if (line.startsWith("导出自 ninfer 控制台") || line.includes("消息包含图片附件")) continue;
+      cur.content += (cur.content ? "\n" : "") + line;
+    }
+    if (cur) messages.push(cur);
+    if (!messages.length) return null;
+    return { id: uid(), title, messages, ts: Date.now() };
+  }
+
+  // 导出当前会话为 Markdown（对齐 Strata 的 Save this chat）。
+  function exportChatMarkdown() {
+    const chat = activeChat();
+    if (!chat.messages.length) { toast("warn", "当前会话没有消息"); return; }
+    const now = new Date().toLocaleString("zh-CN", { hour12: false });
+    const lines = [`# ${chat.title || "新对话"}`, "", `导出自 ninfer 控制台 · ${now}`, ""];
+    for (const m of chat.messages) {
+      const who = m.role === "user" ? "你" : "ninfer";
+      const when = m.ts ? new Date(m.ts).toLocaleString("zh-CN", { hour12: false }) : "";
+      lines.push(`## ${who}${when ? ` · ${when}` : ""}${m.interrupted ? "（已中断）" : ""}`, "");
+      if (m.reasoning) lines.push("**思考过程**", "", ...m.reasoning.split("\n").map((l) => `> ${l}`), "");
+      const text = contentText(m.content);
+      const hasImage = Array.isArray(m.content) && m.content.some((p) => p && p.type === "image_url");
+      if (text) lines.push(text, "");
+      if (hasImage) lines.push("*（消息包含图片附件；图片是浏览器本地数据，未随文件导出）*", "");
+    }
+    const name = (chat.title || "ninfer-会话").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60) || "ninfer-会话";
+    downloadBlob(new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" }), `${name}.md`);
+    toast("success", "已导出 Markdown", "文件已开始下载");
+  }
+
+  // 监控快照：把当前概览冻结成单个静态 HTML（对齐 Strata 的 Share snapshot，改为本地下载）。
+  function exportSnapshot() {
+    const ov = state.overview;
+    if (!ov || !ov.upstream_ok) { toast("warn", "暂无监控数据", "等面板连接成功后再导出"); return; }
+    const live = ov.live || {};
+    const totals = ov.totals || {};
+    const eng = ov.engine || {};
+    const gpus = ov.machine?.gpus || [];
+    const readTokens = Math.max(0, (totals.prompt_tokens || 0) - (totals.reused || 0));
+    const avgDecode = totals.decode_ms > 0 && totals.output_tokens > 0 ? totals.output_tokens / (totals.decode_ms / 1000) : null;
+    const avgPrefill = totals.prompt_ms > 0 && readTokens > 0 ? readTokens / (totals.prompt_ms / 1000) : null;
+    const stat = (k, v) => `<div class="stat"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
+    const rows = (ov.requests || []).slice(0, 30).map((r) => `<tr>
+      <td>${esc(r.at ? new Date(r.at * 1000).toLocaleString("zh-CN", { hour12: false }) : "—")}</td>
+      <td>${esc(finishName(r.finish))}</td>
+      <td>${r.lane ? "L" + esc(r.lane) : "—"}</td>
+      <td class="n">${fmtNum(r.prompt_tokens || 0)}</td>
+      <td class="n">${fmtNum(r.reused_tokens || 0)}</td>
+      <td class="n">${fmtNum(r.output_tokens || 0)}</td>
+      <td class="n">${r.decode_tps != null ? fmtNum(r.decode_tps, 1) : "—"}</td>
+      <td class="n">${r.ttft_ms != null && r.ttft_ms > 0 ? fmtNum(r.ttft_ms, 0) + " ms" : "—"}</td>
+      <td class="n">${r.total_s != null ? fmtNum(r.total_s, 1) + " s" : "—"}</td>
+    </tr>`).join("") || `<tr><td colspan="9" class="n">暂无请求记录</td></tr>`;
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const html = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ninfer 监控快照 · ${esc(ov.machine?.host || "")}</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f8; --panel:#fff; --border:#dfe5ec; --text:#1f2328; --muted:#667079; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0e1113; --panel:#161a1d; --border:#2a3036; --text:#eef1f3; --muted:#8e979f; } }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  .wrap { max-width:1080px; margin:0 auto; padding:28px 20px 40px; }
+  h1 { font-size:22px; margin:0 0 4px; } .sub { color:var(--muted); font-size:12px; margin-bottom:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:18px; }
+  .stat { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:10px 12px; }
+  .stat span { display:block; color:var(--muted); font-size:11px; } .stat b { font-size:17px; font-variant-numeric:tabular-nums; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px 16px; margin-bottom:14px; }
+  .card h2 { font-size:14px; margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+  th { text-align:left; color:var(--muted); font-weight:500; padding:6px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+  td { padding:6px 8px; border-bottom:1px solid var(--border); } td.n, th.n { text-align:right; }
+  .facts { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; font-size:12px; margin:0; }
+  .facts dt { color:var(--muted); } .facts dd { margin:0; text-align:right; }
+  footer { color:var(--muted); font-size:11px; margin-top:18px; }
+</style></head><body><div class="wrap">
+<h1>ninfer 监控快照</h1>
+<div class="sub">${esc(ov.machine?.host || "—")} · ${esc(eng.model || ov.health?.model || "—")} · 导出于 ${esc(new Date().toLocaleString("zh-CN", { hour12: false }))}</div>
+<div class="grid">
+  ${stat("解码速度", live.tok_s != null ? fmtNum(live.tok_s, 1) + " tok/s" : avgDecode != null ? fmtNum(avgDecode, 1) + " tok/s（均值）" : "—")}
+  ${stat("预填充速度", live.prefill_tok_s_mean != null ? fmtNum(live.prefill_tok_s_mean, 0) + " tok/s" : avgPrefill != null ? fmtNum(avgPrefill, 0) + " tok/s（均值）" : "—")}
+  ${stat("并发批", live.batch_size != null ? Number(live.batch_size).toFixed(2) : "—")}
+  ${stat("在途请求", String((live.active_requests || []).length))}
+  ${stat("排队", String(live.queued || 0))}
+</div>
+<div class="card"><h2>显卡</h2><table><thead><tr><th>GPU</th><th class="n">利用率</th><th class="n">显存</th><th class="n">温度</th><th class="n">功耗</th></tr></thead><tbody>
+${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">${fmtNum(g.util_pct, 0)}%</td><td class="n">${gb(g.vram_used_mib)} / ${gb(g.vram_total_mib, 0)} GB</td><td class="n">${fmtNum(g.temp_c, 0)} °C</td><td class="n">${fmtNum(g.power_w, 0)} W</td></tr>`).join("") || `<tr><td colspan="5" class="n">无显卡数据</td></tr>`}
+</tbody></table></div>
+<div class="card"><h2>引擎与累计</h2><dl class="facts">
+  <dt>上下文 / TP / KV</dt><dd>${eng.max_context ? kfmt(eng.max_context) : "—"} / ${eng.tp != null ? "TP " + eng.tp : "—"} / ${esc(eng.kv || "—")}</dd>
+  <dt>推测解码</dt><dd>${eng.spec === "mtp" ? "MTP · 最多 " + Math.max(0, (eng.draft_tokens || 4) - 1) + " tokens" : "未启用"}</dd>
+  <dt>完成请求 / 输出 tokens</dt><dd>${fmtNum(totals.requests || 0)} 次 / ${fmtNum(totals.output_tokens || 0)}</dd>
+  <dt>提示 tokens（新读 / 复用）</dt><dd>${fmtNum(readTokens)} / ${fmtNum(totals.reused || 0)}</dd>
+  <dt>统计起点</dt><dd>${totals.since ? esc(new Date(totals.since * 1000).toLocaleString("zh-CN", { hour12: false })) : "—"}</dd>
+</dl></div>
+<div class="card"><h2>最近请求（最多 30 条）</h2><table><thead><tr><th>时间</th><th>状态</th><th>通道</th><th class="n">提示词</th><th class="n">复用</th><th class="n">输出</th><th class="n">解码 t/s</th><th class="n">首字延迟</th><th class="n">耗时</th></tr></thead><tbody>${rows}</tbody></table></div>
+<footer>由 ninfer 控制台导出 · 静态快照，不含脚本</footer>
+</div></body></html>`;
+    downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `ninfer-快照-${stamp}.html`);
+    toast("success", "快照已导出", "单个静态 HTML 文件，可直接打开或转发");
   }
 
   // --------------------------------------------------------------- monitor
@@ -326,8 +677,8 @@
     }
   }
 
-  function metricCard(key, label, extra = "") {
-    return `<div class="metric" id="metric-${key}">
+  function metricCard(key, label, extra = "", cls = "") {
+    return `<div class="metric ${cls}" id="metric-${key}">
       <div class="metric-label">${esc(label)}</div>
       <div class="metric-value" id="mv-${key}">—</div>
       <div class="metric-sub" id="ms-${key}"></div>
@@ -344,7 +695,7 @@
         <div class="metric-sub" id="ms-model"></div>
         <dl class="model-facts" id="modelFacts"></dl>
       </div>`,
-      metricCard("speed", "解码速度"),
+      metricCard("speed", "解码速度", "", "metric-speed"),
       metricCard("gpu", "显卡利用率"),
       metricCard("vram", "显存"),
       metricCard("temp", "显卡温度"),
@@ -642,8 +993,8 @@
     $("aboutModelName").textContent = modelName;
   }
 
-  function renderPill(ov) {
-    const pill = $("statusPill");
+  // 引擎状态判定：顶栏 pill 与监控页状态卡共用同一套语义。
+  function engineState(ov) {
     const residency = ov.residency?.state || "";
     const offloaded = /host|ram|offload|unloaded/i.test(residency);
     const liveState = ov.live?.state || "";
@@ -657,8 +1008,31 @@
       text = mc > 1 && (ov.live?.active_lanes || 0) >= 2 ? "双路运行" : "生成中";
     }
     else if ((ov.live?.queued || 0) > 0) { mode = "queued"; text = "排队中"; }
+    return { mode, text };
+  }
+
+  function renderStateCard(ov) {
+    const card = $("stateCard");
+    if (!card) return;
+    card.hidden = false;
+    const { mode, text } = engineState(ov);
+    $("stateDot").dataset.state = mode;
+    $("stateLabel").textContent = text;
+    $("stateDetail").textContent = [
+      ov.engine?.model || ov.health?.model || "",
+      ov.engine?.max_concurrency ? `并发 ${ov.engine.max_concurrency}` : "",
+      ov.engine?.max_context ? `${kfmt(ov.engine.max_context)} 上下文` : "",
+    ].filter(Boolean).join(" · ");
+  }
+
+  function renderPill(ov) {
+    const pill = $("statusPill");
+    const { mode, text } = engineState(ov);
     pill.dataset.state = mode;
     $("statusText").textContent = text;
+    const residency = ov.residency?.state || "";
+    const offloaded = /host|ram|offload|unloaded/i.test(residency);
+    const liveState = ov.live?.state || "";
 
     $("unloadBtn").disabled = !ov.upstream_ok;
     const unloadText = offloaded || liveState === "unloaded" ? "加载模型" : "卸载模型";
@@ -899,6 +1273,7 @@
 
   function renderMonitor(ov) {
     renderLaneGrid(ov);
+    renderStateCard(ov);
     renderMetrics(ov);
     renderChart(ov.series);
     renderRequests(ov.requests, ov.totals, ov.live);
@@ -933,6 +1308,18 @@
   }
 
   const NARROW = window.matchMedia("(max-width: 1100px)");
+  // 侧栏覆盖层在 700px 以下生效；更宽时侧栏是流内可折叠列。
+  const NARROW_SIDEBAR = window.matchMedia("(max-width: 700px)");
+
+  function toggleSidebar() {
+    if (NARROW_SIDEBAR.matches) {
+      document.body.classList.remove("settings-open");
+      document.body.classList.toggle("sidebar-open");
+    } else {
+      const sb = $("chatSidebar");
+      sb.dataset.open = sb.dataset.open === "false" ? "true" : "false";
+    }
+  }
 
   // 窄屏的会话列表 / 生成设置以抽屉呈现，切换视图或点击遮罩时收起。
   function closeDrawers() {
@@ -979,12 +1366,30 @@
       switchView(view, false);
     });
 
+    // 外观三态：深色 → 浅色 → 跟随系统 循环切换；关于页下拉与顶栏按钮共用同一状态。
+    const systemDark = matchMedia("(prefers-color-scheme: dark)");
+    const themeLabel = (mode) => mode === "system" ? "跟随系统" : mode === "light" ? "浅色" : "深色";
+    const applyTheme = (mode) => {
+      document.documentElement.dataset.theme =
+        mode === "system" ? (systemDark.matches ? "dark" : "light") : mode;
+      const btn = $("themeBtn");
+      btn.title = `外观：${themeLabel(mode)}，点击切换`;
+      btn.setAttribute("aria-label", btn.title);
+      const sel = $("appearanceSel");
+      if (sel) sel.value = mode;
+    };
+    const setAppearance = (mode) => { save("theme", mode); applyTheme(mode); };
     $("themeBtn").addEventListener("click", () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      save("theme", next);
+      const cur = load("theme", "system");
+      const next = cur === "dark" ? "light" : cur === "light" ? "system" : "dark";
+      setAppearance(next);
+      toast("info", `外观：${themeLabel(next)}`);
     });
-    document.documentElement.dataset.theme = load("theme", "dark");
+    $("appearanceSel").addEventListener("change", (e) => setAppearance(e.target.value));
+    systemDark.addEventListener("change", () => {
+      if (load("theme", "system") === "system") applyTheme("system");
+    });
+    applyTheme(load("theme", "system"));
 
     $("newChatBtn").addEventListener("click", () => {
       state.activeId = null;
@@ -994,7 +1399,35 @@
       renderMessages();
       $("prompt").focus();
     });
+    $("chatSearch").addEventListener("input", (e) => {
+      state.chatQuery = e.target.value;
+      renderChatList();
+    });
+    $("importBtn").addEventListener("click", () => $("importInput").click());
+    $("importInput").addEventListener("change", async () => {
+      const file = $("importInput").files[0];
+      $("importInput").value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const chat = parseChatMarkdown(text, file.name);
+        if (!chat) { toast("warn", "无法解析该文件", "请选择从本控制台导出的 Markdown 会话"); return; }
+        state.chats.unshift(chat);
+        state.activeId = chat.id;
+        persistChats();
+        renderChatList();
+        renderMessages();
+        toast("success", "已导入会话", chat.title);
+      } catch (err) { toast("error", "导入失败", String(err.message || err)); }
+    });
     $("chatList").addEventListener("click", (e) => {
+      const ren = e.target.closest(".rename-chat");
+      if (ren) {
+        const chat = state.chats.find((c) => c.id === ren.dataset.id);
+        const item = ren.closest(".chat-item");
+        if (chat && item) startRename(item, chat);
+        return;
+      }
       const del = e.target.closest(".del-chat");
       if (del) {
         state.chats = state.chats.filter((c) => c.id !== del.dataset.id);
@@ -1018,19 +1451,18 @@
       persistChats();
       renderMessages();
     });
-    $("closeSettingsBtn").addEventListener("click", () => {
-      if (NARROW.matches) { closeDrawers(); return; }
-      $("settings").style.display = "none";
-    });
+    $("closeSettingsBtn").addEventListener("click", closeDrawers);
     $("settingsBtn").addEventListener("click", () => {
-      $("settings").style.display = "";
       document.body.classList.remove("sidebar-open");
       document.body.classList.toggle("settings-open");
     });
-    $("sidebarBtn").addEventListener("click", () => {
-      document.body.classList.remove("settings-open");
-      document.body.classList.toggle("sidebar-open");
+    $("settingsOpenBtn").addEventListener("click", () => {
+      document.body.classList.remove("sidebar-open");
+      document.body.classList.toggle("settings-open");
     });
+    $("sidebarToggle").addEventListener("click", toggleSidebar);
+    $("exportChatBtn").addEventListener("click", exportChatMarkdown);
+    $("sidebarBtn").addEventListener("click", toggleSidebar);
     $("drawerBackdrop").addEventListener("click", closeDrawers);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") closeDrawers();
@@ -1039,12 +1471,15 @@
     const fields = [
       ["apiKey", "apiKey"], ["effort", "effort"], ["temperature", "temperature"],
       ["topP", "topP"], ["topK", "topK"], ["maxTokens", "maxTokens"], ["streamChk", "stream"],
+      ["seed", "seed"],
     ];
     for (const [id, key] of fields) {
       const node = $(id);
       const event = node.type === "checkbox" || node.tagName === "SELECT" || node.type === "range" ? "change" : "input";
       node.addEventListener(event, () => {
-        state.settings[key] = node.type === "checkbox" ? node.checked
+        // seed 保留原始字符串：空表示随机，转成 Number 会把 "" 变成 0。
+        state.settings[key] = key === "seed" ? node.value
+          : node.type === "checkbox" ? node.checked
           : node.type === "range" || node.type === "number" ? Number(node.value) : node.value;
         if (id === "temperature") $("temperatureOut").textContent = Number(node.value).toFixed(2);
         if (id === "topP") $("topPOut").textContent = Number(node.value).toFixed(2);
@@ -1060,7 +1495,21 @@
     $("prompt").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); }
     });
-    $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendMessage(); });
+    $("composer").addEventListener("submit", (e) => { e.preventDefault(); handleComposerSubmit(); });
+    $("stopBtn").addEventListener("click", () => {
+      if (!state.abort) return;
+      state.aborted = true;
+      state.abort.abort();
+    });
+    $("queueChipSend").addEventListener("click", () => { if (!state.streaming) flushQueue(); });
+    $("queueChipCancel").addEventListener("click", () => {
+      if (!state.queued.length) return;
+      state.queued = [];
+      renderQueueChip();
+      toast("info", "已取消排队");
+    });
+    $("exportBtn").addEventListener("click", exportChatMarkdown);
+    $("snapshotBtn").addEventListener("click", exportSnapshot);
 
     $("attachBtn").addEventListener("click", () => $("imageInput").click());
     $("imageInput").addEventListener("change", () => {
@@ -1068,11 +1517,71 @@
         const reader = new FileReader();
         reader.onload = () => {
           state.pendingImages.push(reader.result);
-          $("composerNote").textContent = `已附加 ${state.pendingImages.length} 张图片 · Enter 发送`;
+          renderAttachPreview();
+          updateComposerNote();
         };
         reader.readAsDataURL(file);
       }
       $("imageInput").value = "";
+    });
+    $("attachPreview").addEventListener("click", (e) => {
+      const rm = e.target.closest(".attach-remove");
+      if (rm) {
+        state.pendingImages.splice(Number(rm.dataset.index), 1);
+        renderAttachPreview();
+        updateComposerNote();
+        return;
+      }
+      const img = e.target.closest(".attach-thumb img");
+      if (img) openImagePreview(img.src);
+    });
+    // 消息区的图片点击放大；灯箱支持点背景、关闭按钮或 Esc 关闭。
+    $("messages").addEventListener("click", (e) => {
+      const img = e.target.closest(".msg-content img");
+      if (img) openImagePreview(img.src);
+    });
+    $("imgPreview").addEventListener("click", (e) => {
+      if (e.target.id === "imgPreview" || e.target.closest(".img-preview-close")) $("imgPreview").close();
+    });
+    // 滚动跟随：上翻停止自动滚动并显示「回到最新」，点它回到底部。
+    $("chatScroll").addEventListener("scroll", () => {
+      state.userScrolledUp = !isNearBottom();
+      updateJumpLatest();
+    });
+    $("jumpLatest").addEventListener("click", () => {
+      state.userScrolledUp = false;
+      scrollChatToBottom(true);
+    });
+    // 拖图片到对话区即加入附件（对齐 Strata 的拖放导入）。
+    let dragDepth = 0;
+    const chatMain = $("chatMain");
+    const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+    chatMain.addEventListener("dragenter", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      $("dropHint").hidden = false;
+    });
+    chatMain.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+    chatMain.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) $("dropHint").hidden = true;
+    });
+    chatMain.addEventListener("drop", (e) => {
+      dragDepth = 0;
+      $("dropHint").hidden = true;
+      const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+      if (!files.length) return;
+      e.preventDefault();
+      for (const file of files) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          state.pendingImages.push(reader.result);
+          renderAttachPreview();
+          updateComposerNote();
+        };
+        reader.readAsDataURL(file);
+      }
     });
 
     $("unloadBtn").addEventListener("click", async () => {
@@ -1089,7 +1598,8 @@
         const res = await fetch(API.model(target), { method: "POST", headers });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || res.status);
-      } catch (err) { alert("操作失败：" + err.message); }
+        toast("success", label === "加载模型" ? "模型加载完成" : "模型已卸载");
+      } catch (err) { toast("error", "操作失败", String(err.message || err)); }
       refreshOverview();
     });
 

@@ -4,11 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ninfer 控制台</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 <script>
+  // 外观三态：system（默认，跟随操作系统）/ light / dark；旧版保存的 dark/light 直接沿用。
   try {
-    document.documentElement.dataset.theme = localStorage.getItem("ninfer.theme") || "dark";
+    const mode = localStorage.getItem("ninfer.theme") || "system";
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = mode === "system" ? (dark ? "dark" : "light") : mode;
   } catch (e) {}
 </script>
 </head>
@@ -34,7 +37,7 @@
     <button class="btn ghost unload-btn" id="unloadBtn" disabled title="卸载模型" aria-label="卸载模型">
       <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v9M6.5 6.5a8 8 0 1 0 11 0"/></svg><span id="unloadLabel">卸载模型</span>
     </button>
-    <button class="btn icon" id="themeBtn" title="切换深浅主题" aria-label="切换深浅主题">
+    <button class="btn icon" id="themeBtn" title="外观：跟随系统，点击切换" aria-label="外观：跟随系统，点击切换">
       <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="4"/></svg>
     </button>
   </div>
@@ -45,20 +48,60 @@
   <!-- 对话 -->
   <section class="view active" id="view-chat">
     <aside class="chat-sidebar" id="chatSidebar">
-      <div class="side-head"><span>会话</span><button class="btn small" id="newChatBtn">新建对话</button></div>
+      <div class="side-head">
+        <span>会话</span>
+        <button class="btn icon small" id="importBtn" title="从 Markdown 导入会话" aria-label="从 Markdown 导入会话">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 19V7M6 13l6-6 6 6"/></svg>
+        </button>
+        <button class="btn small" id="newChatBtn">新建</button>
+      </div>
+      <input type="search" class="chat-search" id="chatSearch" placeholder="搜索会话…" aria-label="搜索会话" autocomplete="off">
       <div class="chat-list" id="chatList"></div>
+      <input type="file" id="importInput" accept=".md,.markdown,text/markdown" hidden>
       <div class="side-foot">会话保存在本机浏览器，不上传</div>
     </aside>
 
-    <div class="chat-main">
-      <div class="messages" id="messages"></div>
-      <div class="composer-wrap">
+    <div class="chat-main" id="chatMain">
+      <div class="chat-top">
+        <button class="btn icon small" id="sidebarToggle" title="会话列表" aria-label="会话列表">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        </button>
+      </div>
+      <div class="chat-scroll" id="chatScroll">
+        <div class="chat-col" id="messages"></div>
+      </div>
+      <div class="drop-hint" id="dropHint" hidden>
+        <strong>松开导入图片</strong>
+        <span>拖入的图片会作为附件加入这条消息</span>
+      </div>
+        <div class="composer-wrap">
+        <button type="button" class="jump-latest" id="jumpLatest" hidden title="回到最新消息" aria-label="回到最新消息">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v12M6 11l6 6 6-6"/></svg>
+        </button>
+        <div class="queue-chip" id="queueChip" hidden>
+          <span id="queueChipText">已排队 0 条消息</span>
+          <button type="button" class="btn small" id="queueChipSend">立即发送</button>
+          <button type="button" class="btn small ghost" id="queueChipCancel">取消</button>
+        </div>
         <form class="composer" id="composer">
-          <button type="button" class="btn icon" id="attachBtn" title="附加图片" aria-label="附加图片">＋</button>
+          <div class="attach-preview" id="attachPreview" hidden></div>
           <textarea id="prompt" rows="1" placeholder="向 ninfer 发送消息…" aria-label="消息输入框"></textarea>
-          <button type="submit" class="btn primary send" id="sendBtn">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg><span>发送</span>
-          </button>
+          <div class="composer-bar">
+            <button type="button" class="btn icon" id="attachBtn" title="附加图片" aria-label="附加图片">＋</button>
+            <button type="button" class="btn icon" id="exportChatBtn" title="导出当前会话 · Markdown" aria-label="导出当前会话">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v12M6 11l6 6 6-6"/></svg>
+            </button>
+            <button type="button" class="btn icon" id="settingsOpenBtn" title="采样设置" aria-label="采样设置">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+            </button>
+            <span class="bar-spacer"></span>
+            <button type="button" class="btn stop" id="stopBtn" hidden title="停止生成" aria-label="停止生成">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg><span>停止</span>
+            </button>
+            <button type="submit" class="btn send-round" id="sendBtn" title="发送" aria-label="发送">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
         </form>
         <input type="file" id="imageInput" accept="image/*" multiple hidden>
         <div class="composer-note" id="composerNote">Enter 发送 · Shift+Enter 换行 · 可选择图片</div>
@@ -66,7 +109,7 @@
     </div>
 
     <aside class="settings" id="settings">
-      <div class="side-head"><span>生成设置</span><button class="btn icon small" id="closeSettingsBtn" title="收起" aria-label="收起设置">×</button></div>
+      <div class="side-head"><span>生成设置</span><button class="btn icon small" id="closeSettingsBtn" title="关闭" aria-label="关闭设置">×</button></div>
       <div class="field"><label>API 密钥 <span class="hint">仅存本机</span></label><input type="password" id="apiKey" placeholder="服务未设密钥可留空" autocomplete="off"></div>
       <div class="field"><label>思考强度</label>
         <select id="effort">
@@ -81,7 +124,9 @@
       <div class="field"><label>核采样 Top-p <b id="topPOut">0.80</b></label><input type="range" id="topP" min="0" max="1" step="0.05" value="0.8"></div>
       <div class="field"><label>候选数 Top-k <b id="topKOut">20</b></label><input type="range" id="topK" min="0" max="100" step="1" value="20"></div>
       <div class="field"><label>最大生成长度</label><input type="number" id="maxTokens" min="1" max="131072" value="4096"></div>
+      <div class="field"><label>随机种子 <span class="hint">留空 = 每次随机</span></label><input type="number" id="seed" min="0" step="1" placeholder="随机" autocomplete="off"></div>
       <div class="field check"><label><input type="checkbox" id="streamChk" checked> 流式输出</label></div>
+      <button class="btn ghost wide" id="exportBtn">导出当前会话 · Markdown</button>
       <button class="btn ghost wide" id="clearChatBtn">清空当前会话</button>
       <p class="hint block">设置保存在浏览器本地，作为后续请求的默认参数。</p>
     </aside>
@@ -90,7 +135,18 @@
   <!-- 监控 -->
   <section class="view" id="view-monitor" hidden>
     <div class="monitor">
+      <div class="monitor-toolbar">
+        <span class="hint">快照把当前指标、通道与请求记录冻结成一个 HTML 文件，便于留存或转发</span>
+        <button class="btn small" id="snapshotBtn">导出快照</button>
+      </div>
       <div class="lane-grid" id="laneGrid"></div>
+      <div class="card engine-state" id="stateCard" hidden>
+        <div class="engine-state__row">
+          <span class="state-dot" id="stateDot" data-state="idle"></span>
+          <b id="stateLabel">—</b>
+          <span class="hint" id="stateDetail"></span>
+        </div>
+      </div>
       <div class="card queue-strip" id="queueStrip" hidden>
         <div class="queue-strip__row">
           <b id="queueStripText">排队中</b>
@@ -195,6 +251,14 @@
       <div class="card">
         <h3>设置</h3>
         <div class="about-field">
+          <label for="appearanceSel">外观</label>
+          <select id="appearanceSel">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </div>
+        <div class="about-field">
           <label for="aboutApiKey">API 密钥 <span class="hint">仅当服务启动时设置了密钥</span></label>
           <input id="aboutApiKey" type="password" autocomplete="off" placeholder="无需设置">
         </div>
@@ -203,6 +267,9 @@
     </div>
   </section>
 </main>
+
+<dialog id="imgPreview" class="img-preview"><img alt="图片预览"><button type="button" class="img-preview-close" title="关闭" aria-label="关闭">×</button></dialog>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script src="app.js"></script>
 </body>
