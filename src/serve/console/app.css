@@ -93,8 +93,8 @@ button { cursor: pointer; }
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 900; font-size: 18px; letter-spacing: -.01em; }
 .brand-mark {
-  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
-  background: linear-gradient(135deg, var(--accent), #6366f1); color: #fff; font-size: 15px; font-weight: 900;
+  /* 图标自带深色圆角底，直接引用 favicon.svg，不再叠加文字底色 */
+  display: block; width: 26px; height: 26px; flex: none;
 }
 .brand-sub { color: var(--muted); font-weight: 500; font-size: 13px; }
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 14px; }
@@ -529,7 +529,7 @@ tr.is-live td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
     padding: 8px 12px; padding-top: calc(8px + env(safe-area-inset-top));
   }
   .brand { gap: 6px; font-size: 16px; }
-  .brand-mark { width: 24px; height: 24px; font-size: 14px; border-radius: 7px; }
+  .brand-mark { width: 24px; height: 24px; }
   .brand-sub { display: none; }
   .topbar-right { order: 2; gap: 6px; }
   .pill { height: 30px; padding: 0 10px; font-size: 12px; gap: 6px; }
