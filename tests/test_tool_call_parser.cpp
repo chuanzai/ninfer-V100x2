@@ -410,6 +410,64 @@ int test_repairs_missing_gt_on_closing_tag() {
     return failures;
 }
 
+// 真实退化（会话 session-5a77c41c，2026-12-28 10:27）：并行第二、第三个调用
+// 之间漏出特殊 token 残片 `<?｜｜▮｜｜>`。此前整条回退纯文本 → DSH 只看到
+// stop 收尾（11.6 ninfer req 60 finish=stop_token tool_call_count=0）。
+int test_skips_noise_between_parallel_calls() {
+    const std::string text =
+        "先确认缓存结构和批量请求格式。"
+        "<tool_call>\n"
+        "<function=bash>\n"
+        "<parameter=command>\nls dist\n</parameter>\n"
+        "<parameter=description>\n看目录\n</parameter>\n"
+        "</function>\n"
+        "</tool_call><tool_call>\n"
+        "<function=bash>\n"
+        "<parameter=command>\ngrep -o 'CacheKey_' content_main.js\n</parameter>\n"
+        "<parameter=description>\n找缓存键\n</parameter>\n"
+        "</function>\n"
+        "</tool_call><?｜｜▮｜｜><tool_call>\n"
+        "<function=bash>\n"
+        "<parameter=command>\nhead -c 300 manifest.json\n</parameter>\n"
+        "<parameter=description>\n看 manifest\n</parameter>\n"
+        "</function>\n"
+        "</tool_call>";
+    const ninfer::serve::ParsedToolCallOutput parsed =
+        ninfer::serve::parse_qwen_tool_call_output(text, 64);
+    int failures = 0;
+    failures += check(parsed.is_tool_call_response, "noise between calls parsed as tool response");
+    failures += check(parsed.content == "先确认缓存结构和批量请求格式。",
+                      "noise between calls keeps prose prefix");
+    if (parsed.tool_calls.size() != 3) {
+        return failures + fail("noise between calls: expected three calls");
+    }
+    const Json first  = Json::parse(parsed.tool_calls[0].arguments_json);
+    const Json second = Json::parse(parsed.tool_calls[1].arguments_json);
+    const Json third  = Json::parse(parsed.tool_calls[2].arguments_json);
+    failures += check(first.at("command") == "ls dist", "noise: first call command");
+    failures += check(second.at("command") == "grep -o 'CacheKey_' content_main.js",
+                      "noise: second call command");
+    failures += check(third.at("command") == "head -c 300 manifest.json",
+                      "noise: call after noise parsed");
+    failures += check(third.at("description") == "看 manifest", "noise: call after noise params");
+    failures += check_stream(text, parsed.content);
+    return failures;
+}
+
+// 噪声后面没有新的调用块时才仍是普通文字，保持整体回退语义。
+int test_noise_after_call_with_plain_suffix_still_falls_back() {
+    const std::string text =
+        "<tool_call>\n<function=bash>\n<parameter=command>\nls\n</parameter>\n"
+        "</function>\n</tool_call>\n<?｜｜▮｜｜>end of answer";
+    const ninfer::serve::ParsedToolCallOutput parsed =
+        ninfer::serve::parse_qwen_tool_call_output(text, 64);
+    int failures = 0;
+    failures += check(!parsed.is_tool_call_response,
+                      "noise with plain suffix still falls back to text");
+    failures += check(parsed.content == text, "noise suffix fallback preserves text");
+    return failures;
+}
+
 } // namespace
 int main() {
     int failures = 0;
@@ -428,6 +486,8 @@ int main() {
     failures += test_repairs_damaged_parallel_call();
     failures += test_salvages_prefix_before_unparseable_call();
     failures += test_repairs_missing_gt_on_closing_tag();
+    failures += test_skips_noise_between_parallel_calls();
+    failures += test_noise_after_call_with_plain_suffix_still_falls_back();
     if (failures == 0) { std::cout << "ok\n"; }
     return failures == 0 ? 0 : 1;
 }

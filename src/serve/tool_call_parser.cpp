@@ -342,8 +342,19 @@ ParsedToolCallOutput parse_qwen_tool_call_output(const std::string& text,
             // 调用之后的普通文字仍按原语义整体回退为文本。
             const bool at_call_marker =
                 starts_with_at(text, pos, kToolOpen);
-            if (!at_call_marker || out.tool_calls.empty()) { return fallback(text); }
-            break;
+            if (out.tool_calls.empty()) { return fallback(text); }
+            if (at_call_marker) { break; }
+            // 已解析出的调用之后可能漏出特殊 token 残片（实际退化，2026-12-28
+            // DSH 会话）：Qwen4 在并行调用的第二个和第三个 <tool_call> 之间
+            // 输出了 `<?｜｜▮｜｜>`。跳过这种噪声继续找下一个完整调用块；后面
+            // 再也找不到调用块时说明是普通文字，仍整体回退为文本。
+            std::size_t next = pos;
+            while ((next = text.find(kToolOpen, next + 1)) != std::string_view::npos &&
+                   !is_call_open(text, next, true)) {
+            }
+            if (next == std::string_view::npos) { return fallback(text); }
+            pos = next;
+            continue;
         }
         pos     = end;
         call.id = new_tool_call_id();
