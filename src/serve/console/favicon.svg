@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 标签页图标：与顶栏 brand-mark 同造型——翠绿→靛蓝渐变圆角方块 + 白色 n。
+       n 用圆头描边绘制而非 <text>，不依赖字体渲染，16px 下依然清晰。 -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10b981"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#g)"/>
+  <path d="M11 23.5 V11 M11 16.2 C11 13 13.3 11 16.1 11 C19.4 11 21 13.5 21 16.7 V23.5"
+        fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
