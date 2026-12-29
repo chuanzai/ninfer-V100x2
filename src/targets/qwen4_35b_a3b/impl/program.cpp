@@ -422,11 +422,19 @@ public:
         return {.prompt_tokens=static_cast<std::uint32_t>(prompt.ids.size()),
                 .reused_prompt_tokens=reuse,.prefix_reuse_path=path};
     }
-    void clear_prefix()noexcept{
-        branches.clear();replay_edges=false;
+    // Drop the lane's active reuse path after an abort or failure but keep the
+    // archived branches: they are independent snapshots (own ids/identity and
+    // materialized KV edges), while the aborted request's retained path and
+    // partial checkpoints may no longer agree with the decoded state.
+    void discard_active_prefix()noexcept{
+        replay_edges=false;
         retained_ids.clear();
         retained_identity={};
         checkpoints.clear();
+    }
+    void clear_prefix()noexcept{
+        branches.clear();
+        discard_active_prefix();
     }
     bool checkpoint_here(std::size_t end,bool final)const{
         return capture_prefix && PrefixIdentity::complete_items(prompt,end) &&
@@ -1171,7 +1179,9 @@ void Program::Impl::finish_commit(int count,bool terminal,bool packed){
 void Program::abort_lane(std::uint32_t lane)noexcept{
     if(lane<lanes_.size()){
         lanes_[lane]->active=false;lanes_[lane]->pending=false;lanes_[lane]->prefill_pending=false;
-        lanes_[lane]->clear_prefix();
+        // Cancellation/failure only invalidates this request's active path;
+        // archived branches of this lane stay reusable for later requests.
+        lanes_[lane]->discard_active_prefix();
     }
 }
 bool Program::has_retained_lane(std::uint32_t lane)const noexcept{
