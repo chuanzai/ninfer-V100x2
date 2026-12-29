@@ -4,6 +4,7 @@
 #include "serve/console_stats.h"
 #include "serve/decide_http.h"
 #include "serve/decision_budget.h"
+#include "serve/console_api.h"
 #include "serve/generation_service.h"
 #include "serve/load_report.h"
 #include "serve/model_registry.h"
@@ -220,6 +221,11 @@ private:
     void handle_props(const httplib::Request& req, httplib::Response& res) const;
     void handle_lora_adapters(const httplib::Request& req, httplib::Response& res) const;
     void handle_webui(const httplib::Request& req, httplib::Response& res) const;
+    // Embedded management console (--console-dir): the static files are mounted by
+    // register_routes(); these JSON endpoints and the engine snapshot feed app.js.
+    void handle_console_overview(const httplib::Request& req, httplib::Response& res);
+    void handle_console_log(const httplib::Request& req, httplib::Response& res) const;
+    [[nodiscard]] ConsoleEngineStats console_engine_stats() const;
 
     // What the server reports about one loaded model, computed once per Engine instance: an
     // unload and a later load start a new one.
@@ -286,6 +292,8 @@ private:
     OperationalLog operational_log_;
     // Mutable: a model's server_start record is written when a const handler first sees it.
     mutable JsonlRequestLog request_jsonl_;
+    // Read-only console aggregator; fed options_.request_log_jsonl at construction.
+    ConsoleApi console_api_;
     ServeMetrics metrics_;
     DecideStats decide_stats_;
     DecisionBudget decision_budget_;

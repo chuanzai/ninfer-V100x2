@@ -250,6 +250,10 @@ struct ServeOptions {
     // --log-stats-panel on|off: pin the session statistics beneath the console log (terminal only).
     bool log_stats_panel   = false;
     bool enable_webui      = true;  // serve a WebUI compiled in with NINFER_WEBUI_DIR
+    // --console-dir: static files of the embedded management console, mounted read-only at
+    // /console/ with two JSON endpoints. Empty (default) leaves the console off; setting it
+    // retires the compiled-in WebUI catch-all so the two never compete for routes.
+    std::string console_dir;
     // --webui-mcp-proxy: relay the WebUI's MCP traffic at /cors-proxy. It reaches any http host it
     // is given, so it stays off unless asked for by name.
     bool webui_mcp_proxy = false;

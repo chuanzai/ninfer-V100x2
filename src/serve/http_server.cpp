@@ -268,8 +268,18 @@ void HttpServer::handle_answer_now(const httplib::Request& req, httplib::Respons
 
 bool requires_api_key(const std::string& api_key, bool webui_enabled,
                       const httplib::Request& request) {
-    return !api_key.empty() && request.path != "/health" && request.method != "OPTIONS" &&
-           !(webui_enabled && request.method == "GET" && !is_api_path(request.path));
+    if (api_key.empty() || request.path == "/health" || request.method == "OPTIONS") {
+        return false;
+    }
+    // The embedded console is a read-only GET dashboard (static files, overview, log tail):
+    // like /health it stays open. Model administration through the API keeps its key.
+    const bool console_read = request.method == "GET" &&
+                              (request.path == "/" || request.path == "/console" ||
+                               request.path.rfind("/console/", 0) == 0);
+    if (console_read) {
+        return false;
+    }
+    return !(webui_enabled && request.method == "GET" && !is_api_path(request.path));
 }
 
 namespace {
@@ -374,6 +384,7 @@ HttpServer::HttpServer(ServeOptions options, std::shared_ptr<spdlog::logger> log
       request_jsonl_(options_.request_log_jsonl, options_.artifact_path, std::move(logger),
                      static_cast<std::uint64_t>(options_.request_log_max_mib) << 20U,
                      options_.request_log_keep),
+      console_api_(options_.request_log_jsonl),
       decision_budget_(options_.decision_max_cot_share, options_.decision_cot_window) {
     if (options_.log_stats_panel && panel != nullptr && panel->enabled()) {
         console_stats_ = std::make_unique<ConsoleStatsPanel>(std::move(panel));
@@ -861,6 +872,30 @@ void HttpServer::register_routes() {
         register_post(kMcpProxyPath, relay);
         register_delete(kMcpProxyPath, relay);
     }
+    // Embedded management console (--console-dir): static files under /console/ and two
+    // read-only JSON endpoints. The sub-path mount keeps the API routes above from being
+    // shadowed, and webui_enabled() stands the compiled-in WebUI catch-all down whenever a
+    // console directory is set, so the two never compete for the same paths.
+    if (!options_.console_dir.empty()) {
+        server_.set_mount_point("/console", options_.console_dir);
+
+        // Make the base URL open the console directly. A redirect (rather than a mount at
+        // "/") keeps the static-file handler from shadowing the JSON API routes below.
+        server_.Get("/", [](const httplib::Request&, httplib::Response& res) {
+            res.status = 302;
+            res.set_header("Location", "/console/");
+        });
+
+        server_.Get("/console/api/overview",
+                    [this](const httplib::Request& req, httplib::Response& res) {
+                        handle_console_overview(req, res);
+                    });
+        server_.Get("/console/api/log",
+                    [this](const httplib::Request& req, httplib::Response& res) {
+                        handle_console_log(req, res);
+                    });
+    }
+
     // Registered last: httplib tries routes in order, so every API route above wins its path.
     if (webui_enabled()) {
         server_.Get(R"(/.*)", [this](const httplib::Request& req, httplib::Response& res) {
@@ -869,8 +904,58 @@ void HttpServer::register_routes() {
     }
 }
 
+ConsoleEngineStats HttpServer::console_engine_stats() const {
+    ConsoleEngineStats snapshot;
+    snapshot.model_id = public_model_id_;
+    if (registry_ == nullptr || !ready_.load()) {
+        return snapshot;
+    }
+    bool sampled = false;
+    // Single-model view: the first service the registry holds, through the same
+    // side-effect-free accessor the periodic stats reporter uses. Per-lane Executor
+    // snapshots do not exist on this layer, so lanes stay empty and overview() falls
+    // back to the aggregate RuntimeStats counters.
+    registry_->for_each_service([&](const std::string& id, GenerationService& service) {
+        if (sampled) {
+            return;
+        }
+        sampled = true;
+        if (snapshot.model_id.empty()) {
+            snapshot.model_id = id;
+        }
+        const ninfer::RuntimeStats stats = service.runtime_stats();
+        snapshot.computed_prefill_tokens = stats.computed_prefill_tokens;
+        snapshot.committed_decode_tokens = stats.committed_decode_tokens;
+        snapshot.running_requests        = stats.running_requests;
+        snapshot.prefilling_requests     = stats.prefilling_requests;
+        snapshot.decode_ready_requests   = stats.decode_ready_requests;
+        snapshot.waiting_requests        = stats.waiting_requests;
+        const ninfer::ResidencyStatus residency = service.residency();
+        snapshot.residency_state = residency.state == ninfer::ModelResidency::Suspended
+                                       ? "suspended"
+                                       : "gpu";
+        snapshot.retained_host_bytes =
+            residency.host_snapshot_bytes + residency.host_reserved_bytes;
+    });
+    snapshot.attached = sampled;
+    return snapshot;
+}
+
+void HttpServer::handle_console_overview(const httplib::Request&, httplib::Response& res) {
+    const nlohmann::json body = console_api_.overview(options_, console_engine_stats());
+    res.set_content(body.dump(), "application/json");
+}
+
+void HttpServer::handle_console_log(const httplib::Request&, httplib::Response& res) const {
+    const nlohmann::json body = console_api_.log_tail(80);
+    res.set_content(body.dump(), "application/json");
+}
+
 bool HttpServer::webui_enabled() const noexcept {
-    return options_.enable_webui && !webui_assets().empty();
+    // --console-dir retires the compiled-in WebUI: the embedded console takes the root
+    // redirect and the /console/ prefix, and the WebUI's catch-all would otherwise
+    // compete with the console's mounted files and API routes.
+    return options_.enable_webui && options_.console_dir.empty() && !webui_assets().empty();
 }
 
 void HttpServer::handle_webui(const httplib::Request& req, httplib::Response& res) const {

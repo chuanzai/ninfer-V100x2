@@ -874,6 +874,9 @@ std::string serve_usage_text(const char* argv0) {
            "  --webui-mcp-proxy             relay the WebUI's MCP traffic at /cors-proxy to\n"
            "                                http and https targets; it reaches any host, so\n"
            "                                only on a trusted bind\n"
+           "  --console-dir DIR             mount the embedded management console at /console/\n"
+           "                                (static files + read-only overview/log JSON);\n"
+           "                                retires the compiled-in WebUI catch-all\n"
            "  --ui-config-file PATH         JSON object of WebUI settings that /props reports\n"
            "                                as ui_settings, the WebUI's defaults (MCP servers\n"
            "                                among them)\n"
@@ -2150,6 +2153,10 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
             continue;
         }
         if (product::switch_option(arg, "webui-mcp-proxy", [&](bool on) { options.webui_mcp_proxy = on; })) {
+            continue;
+        }
+        if (arg == "--console-dir") {
+            options.console_dir = require_value("--console-dir");
             continue;
         }
         if (arg == "--banned-script") {

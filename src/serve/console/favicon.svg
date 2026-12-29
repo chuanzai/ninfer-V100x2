@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title">
+  <title id="title">NInfer GPU inference console</title>
+  <defs>
+    <linearGradient id="background" x1="5" y1="4" x2="59" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#111827"/>
+      <stop offset="1" stop-color="#020617"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#34d399"/>
+      <stop offset=".52" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#background)" stroke="#334155" stroke-width="1"/>
+  <path d="M20 8V16M32 8V16M44 8V16M20 48V56M32 48V56M44 48V56M8 20H16M8 32H16M8 44H16M48 20H56M48 32H56M48 44H56"
+        fill="none" stroke="url(#accent)" stroke-width="2.8" stroke-linecap="round"/>
+  <rect x="16" y="16" width="32" height="32" rx="7" fill="#0f172a" stroke="url(#accent)" stroke-width="2.5"/>
+  <path d="M35 19L23 35H31L28 45L42 28H34Z" fill="url(#accent)"/>
+</svg>
