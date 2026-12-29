@@ -135,39 +135,7 @@ requested_reasoning_effort_text(const std::optional<RequestedReasoningEffort>& r
 }
 
 const char* kv_cache_name(ninfer::KvCacheStorage storage) {
-    switch (storage) {
-    case ninfer::KvCacheStorage::BFloat16:
-        return "bf16";
-    case ninfer::KvCacheStorage::Float16:
-        return "fp16";
-    case ninfer::KvCacheStorage::Mxfp8:
-        return "mxfp8";
-    case ninfer::KvCacheStorage::Int8Group64:
-        return "int8-group64";
-    case ninfer::KvCacheStorage::Fp8E4M3Row256:
-        return "fp8-e4m3-row256";
-    case ninfer::KvCacheStorage::RotatedInt8KeyInt4ValueGroup64:
-        return "rotated-k8g64-v4g32";
-    case ninfer::KvCacheStorage::RotatedLloyd4KeyInt4Value:
-        return "rotated-lloyd4g64-v4g32";
-    case ninfer::KvCacheStorage::RotatedInt4KeyInt4ValueE8:
-        return "rotated-k4e8g64-v4g32";
-    case ninfer::KvCacheStorage::RotatedE8RootKeyInt4Value:
-        return "rotated-k2e8g64-v4g32";
-    case ninfer::KvCacheStorage::Nvfp4Group16:
-        return "nvfp4";
-    case ninfer::KvCacheStorage::Fp8KeyNvfp4Value:
-        return "k8v4";
-    case ninfer::KvCacheStorage::Bf16Packed:
-        return "bf16p";
-    case ninfer::KvCacheStorage::SealedK4V4:
-        return "sk4v4";
-    case ninfer::KvCacheStorage::SealedK4V2:
-        return "sk4v2";
-    case ninfer::KvCacheStorage::SealedK2V2:
-        return "sk2v2";
-    }
-    return "unknown";
+    return kv_cache_storage_name(storage);
 }
 
 const char* kv_capacity_mode_name(ninfer::KvCapacityMode mode) {

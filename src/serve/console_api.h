@@ -35,6 +35,12 @@ struct ConsoleEngineStats {
     std::uint32_t prefilling_requests = 0;
     std::uint32_t decode_ready_requests = 0;
     std::uint32_t waiting_requests   = 0;
+    // Resolved options from GenerationService::engine_options(). These differ from ServeOptions
+    // when the Engine automatically selects KV storage or a speculative backend at startup.
+    bool has_effective_options       = false;
+    std::string kv_cache;
+    std::string speculative_backend;
+    std::uint32_t speculative_draft_tokens = 0;
 
     struct LaneStats {
         bool occupied                  = false;

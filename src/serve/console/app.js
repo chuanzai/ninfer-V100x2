@@ -611,11 +611,11 @@
   ${stat("排队", String(live.queued || 0))}
 </div>
 <div class="card"><h2>显卡</h2><table><thead><tr><th>GPU</th><th class="n">利用率</th><th class="n">显存</th><th class="n">温度</th><th class="n">功耗</th></tr></thead><tbody>
-${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">${fmtNum(g.util_pct, 0)}%</td><td class="n">${gb(g.vram_used_mib)} / ${gb(g.vram_total_mib, 0)} GB</td><td class="n">${fmtNum(g.temp_c, 0)} °C</td><td class="n">${fmtNum(g.power_w, 0)} W</td></tr>`).join("") || `<tr><td colspan="5" class="n">无显卡数据</td></tr>`}
+${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">${fmtNum(g.util_pct, 0)}%</td><td class="n">${gb(g.vram_used_mib)} / ${gb(g.vram_total_mib, 0)} GiB</td><td class="n">${fmtNum(g.temp_c, 0)} °C</td><td class="n">${fmtNum(g.power_w, 0)} W</td></tr>`).join("") || `<tr><td colspan="5" class="n">无显卡数据</td></tr>`}
 </tbody></table></div>
 <div class="card"><h2>引擎与累计</h2><dl class="facts">
-  <dt>上下文 / TP / KV</dt><dd>${eng.max_context ? kfmt(eng.max_context) : "—"} / ${eng.tp != null ? "TP " + eng.tp : "—"} / ${esc(eng.kv || "—")}</dd>
-  <dt>推测解码</dt><dd>${eng.spec === "mtp" ? "MTP · 最多 " + Math.max(0, (eng.draft_tokens || 4) - 1) + " tokens" : "未启用"}</dd>
+  <dt>上下文 / TP / KV</dt><dd>${eng.max_context ? kfmt(eng.max_context) : "—"} / ${tpText(eng, ov.machine)} / ${esc(eng.kv || "—")}</dd>
+  <dt>推测解码</dt><dd>${specText(eng)}</dd>
   <dt>完成请求 / 输出 tokens</dt><dd>${fmtNum(totals.requests || 0)} 次 / ${fmtNum(totals.output_tokens || 0)}</dd>
   <dt>提示 tokens（新读 / 复用）</dt><dd>${fmtNum(readTokens)} / ${fmtNum(totals.reused || 0)}</dd>
   <dt>统计起点</dt><dd>${totals.since ? esc(new Date(totals.since * 1000).toLocaleString("zh-CN", { hour12: false })) : "—"}</dd>
@@ -644,6 +644,17 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
     return fmtNum(n);
   };
   const gb = (mib, digits = 1) => mib == null ? "—" : fmtNum(mib / 1024, digits);
+  const specText = (eng) => {
+    const spec = eng?.spec;
+    if (!spec || spec === "none") return "未启用";
+    const drafts = Number(eng?.draft_tokens || 0);
+    return `${String(spec).toUpperCase()}${drafts > 0 ? ` · 最多 ${drafts} tokens` : ""}`;
+  };
+  const tpText = (eng, machine) => {
+    if (!eng?.tp) return "TP 关闭";
+    const count = Array.isArray(machine?.gpus) ? machine.gpus.length : 0;
+    return count > 0 ? `TP ${count}` : "TP 开启";
+  };
 
   function sparkline(id, values, max) {
     const node = $(id);
@@ -727,7 +738,7 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
     $("mv-model").textContent = ov.engine?.model || ov.health?.model || "—";
     $("ms-model").textContent = [
       ov.engine?.max_context ? `${kfmt(ov.engine.max_context)} 上下文` : "",
-      ov.engine?.tp ? `TP ${ov.engine.tp}` : "",
+      ov.engine?.tp ? tpText(ov.engine, ov.machine) : "",
       maxConc > 1 ? `并发 ${maxConc}` : "",
     ].filter(Boolean).join(" · ");
     // 模型卡只留身份信息；平均值放到「解码速度」和「吞吐量」卡，避免重复。
@@ -758,7 +769,7 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
       gpus.length > 1 ? per((g) => `${fmtNum(g.util_pct, 0)}%`) : (ov.hardware_static?.gpu_name || ""),
       util > 95 ? "warn" : "");
     sparkline("sp-gpu", hist.gpu_util, 100);
-    setMetric("vram", total ? gb(used) : null, "GB", total ? `/ ${gb(total, 0)} GB · ${per((g) => `${gb(g.vram_used_mib)} GB`)}` : "");
+    setMetric("vram", total ? gb(used) : null, "GiB", total ? `/ ${gb(total, 0)} GiB · ${per((g) => `${gb(g.vram_used_mib)} GiB`)}` : "");
     sparkline("sp-vram", hist.gpu_mem_used, total);
     const temp = gpus.length ? Math.max(...gpus.map((g) => g.temp_c)) : null;
     setMetric("temp", temp == null ? null : fmtNum(temp, 0), "°C",
@@ -952,9 +963,9 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
       "模型": h.model || ov.engine?.model || "—",
       "上下文": h.max_context ? `${fmtNum(h.max_context)} tokens` : "—",
       "KV 量化": ov.engine?.kv || "—",
-      "推测解码": ov.engine?.spec === "mtp" ? `MTP · 最多 ${Math.max(0, (ov.engine.draft_tokens || 4) - 1)} tokens` : "未启用",
+      "推测解码": specText(ov.engine),
       "图片输入": h.images ? "开启" : "关闭",
-      "张量并行": h.tp != null ? `TP ${h.tp}` : "—",
+      "张量并行": tpText(ov.engine, m),
       "最大并发": h.max_concurrency ?? "—",
       "GPU 驻留窗口": ov.engine?.ram_kv_window ? `${fmtNum(ov.engine.ram_kv_window)} tokens（超出溢至 RAM-KV）` : null,
       "排队上限": ov.engine?.max_pending ?? null,
@@ -966,23 +977,21 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
     const cpuModel = m.cpu_model || ov.hardware_static?.cpu_model || "";
     $("aboutMachine").innerHTML = pairs({
       "主机": m.host || "—",
-      "显卡": (m.gpus || []).map((g) => `${g.name}${g.vram_total_mib ? ` · ${fmtNum(g.vram_total_mib / 1024, 0)} GB` : ""}`).join(" / ") || "—",
+      "显卡": (m.gpus || []).map((g) => `${g.name}${g.vram_total_mib ? ` · ${fmtNum(g.vram_total_mib / 1024, 0)} GiB` : ""}`).join(" / ") || "—",
       "CPU": [cpuModel, cpuCores ? `${cpuCores} 核` : "", cpuThreads ? `${cpuThreads} 线程` : ""].filter(Boolean).join(" · ") || "—",
-      "内存": m.ram?.total_bytes ? `${fmtNum(m.ram.total_bytes / 2 ** 30, 0)} GB` : "—",
+      "内存": m.ram?.total_bytes ? `${fmtNum(m.ram.total_bytes / 2 ** 30, 1)} GiB` : "—",
     });
 
-    // 版本由服务端在编译期写入 /console/api/overview，显示的是正在运行的二进制版本。
-    // 独立开发预览没有这个字段，保持占位而不是报错。
+    // The server exposes the build id separately because it may be a git-describe string,
+    // not a bare commit. The toolchain is not a build timestamp.
     const v = ov.version || {};
-    const built = v.built ? new Date(v.built) : null;
-    const builtText = built && !Number.isNaN(built.getTime())
-      ? built.toLocaleString("zh-CN", { hour12: false })
-      : (v.built || "—");
+    const buildId = v.build_id || (typeof v.string === "string" && v.string.includes("+")
+      ? v.string.split("+").pop() : "—");
     if ($("aboutVersion")) {
       $("aboutVersion").innerHTML = pairs({
         "服务版本": v.string || "—",
-        "Git 提交": v.commit || "—",
-        "构建时间": builtText,
+        "构建 ID": buildId,
+        "编译工具链": v.built || "—",
       });
     }
 
@@ -1096,10 +1105,10 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
       $("ctxRowAnswer").classList.toggle("is-now", queued > 0);
 
       const maxPending = ov.engine?.max_pending;
-      const ramKvGb = ov.engine?.ram_kv_budget_bytes ? Math.round(ov.engine.ram_kv_budget_bytes / 1e9) : 0;
+      const ramKvGiB = ov.engine?.ram_kv_budget_bytes ? Math.round(ov.engine.ram_kv_budget_bytes / 2 ** 30) : 0;
       $("ctxNote").textContent = queued > 0
         ? `排队 ${queued} 个${maxPending ? `（上限 ${maxPending}）` : ""}。同会话优先回原通道复用前缀，因此有空闲通道时也可能排队。`
-        : `圆环按 ${maxConc} 路调度槽位汇总，各路实时进度见上方通道卡。超出 GPU 驻留窗口的部分由 RAM-KV${ramKvGb ? `（预算 ${ramKvGb} GB）` : ""}承载。`;
+        : `圆环按 ${maxConc} 路调度槽位汇总，各路实时进度见上方通道卡。超出 GPU 驻留窗口的部分由 RAM-KV${ramKvGiB ? `（预算 ${ramKvGiB} GiB）` : ""}承载。`;
       return;
     }
 

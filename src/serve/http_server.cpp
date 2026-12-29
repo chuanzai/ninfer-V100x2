@@ -4,6 +4,7 @@
 
 #include "core/gpu_telemetry.h"
 #include "product/logging/logging.h"
+#include "product/speculative_options.h"
 #include "serve/anthropic_messages.h"
 #include "serve/http_transport.h"
 #include "serve/mcp_proxy.h"
@@ -920,6 +921,12 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
             return;
         }
         sampled = true;
+        const auto& engine_options = service.engine_options();
+        snapshot.has_effective_options = true;
+        snapshot.kv_cache = kv_cache_storage_name(engine_options.kv_cache);
+        snapshot.speculative_backend =
+            product::speculative_backend_name(engine_options.speculative.backend);
+        snapshot.speculative_draft_tokens = engine_options.speculative.draft_tokens;
         if (snapshot.model_id.empty()) {
             snapshot.model_id = id;
         }

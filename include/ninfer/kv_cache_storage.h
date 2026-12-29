@@ -50,4 +50,42 @@ enum class KvCacheStorage : std::uint8_t {
     SealedK2V2,
 };
 
+// Canonical serialized name used by request logs and the management console.
+// Keep this beside the enum so every consumer reports the same physical format.
+inline const char* kv_cache_storage_name(KvCacheStorage storage) noexcept {
+    switch (storage) {
+    case KvCacheStorage::BFloat16:
+        return "bf16";
+    case KvCacheStorage::Float16:
+        return "fp16";
+    case KvCacheStorage::Mxfp8:
+        return "mxfp8";
+    case KvCacheStorage::Int8Group64:
+        return "int8-group64";
+    case KvCacheStorage::Fp8E4M3Row256:
+        return "fp8-e4m3-row256";
+    case KvCacheStorage::RotatedInt8KeyInt4ValueGroup64:
+        return "rotated-k8g64-v4g32";
+    case KvCacheStorage::RotatedLloyd4KeyInt4Value:
+        return "rotated-lloyd4g64-v4g32";
+    case KvCacheStorage::RotatedInt4KeyInt4ValueE8:
+        return "rotated-k4e8g64-v4g32";
+    case KvCacheStorage::RotatedE8RootKeyInt4Value:
+        return "rotated-k2e8g64-v4g32";
+    case KvCacheStorage::Nvfp4Group16:
+        return "nvfp4";
+    case KvCacheStorage::Fp8KeyNvfp4Value:
+        return "k8v4";
+    case KvCacheStorage::Bf16Packed:
+        return "bf16p";
+    case KvCacheStorage::SealedK4V4:
+        return "sk4v4";
+    case KvCacheStorage::SealedK4V2:
+        return "sk4v2";
+    case KvCacheStorage::SealedK2V2:
+        return "sk2v2";
+    }
+    return "unknown";
+}
+
 } // namespace ninfer

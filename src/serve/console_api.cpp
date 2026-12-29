@@ -1,6 +1,7 @@
 #include "serve/console_api.h"
 
 #include <httplib.h>
+#include "product/speculative_options.h"
 
 #include <algorithm>
 #include <array>
@@ -69,6 +70,11 @@ std::string json_string(const nlohmann::json& object, const char* key) {
         return {};
     }
     return object.at(key).get<std::string>();
+}
+
+std::string build_id_from_version(const std::string& version) {
+    const auto separator = version.rfind('+');
+    return separator == std::string::npos ? std::string{} : version.substr(separator + 1);
 }
 
 // PCIe throughput (KB/s per GPU) is already sampled by gpu-monitor.service on
@@ -688,18 +694,29 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
     nlohmann::json residency = {
         {"state", engine.residency_state}, {"retained_host_bytes", engine.retained_host_bytes},
     };
+    const bool has_effective_options = engine.has_effective_options;
+    const std::string kv_cache = has_effective_options && !engine.kv_cache.empty()
+                                     ? engine.kv_cache
+                                     : kv_cache_storage_name(options.kv_cache);
+    const std::string speculative_backend =
+        has_effective_options && !engine.speculative_backend.empty()
+            ? engine.speculative_backend
+            : product::speculative_backend_name(options.speculative.backend);
+    const std::uint32_t draft_tokens = has_effective_options
+                                           ? engine.speculative_draft_tokens
+                                           : options.speculative.draft_tokens;
     nlohmann::json engine_json = {
         {"model", engine.model_id}, {"max_context", options.max_context},
         {"images", options.enable_vision},
-        {"kv", options.kv_cache == KvCacheStorage::Int8Group64 ? "int8" : "bf16"},
+        {"kv", kv_cache},
         {"tp", options.tensor_parallel}, {"max_concurrency", max_concurrency},
         // This serve layer has no fixed RAM-KV window option; the Engine sizes its host
         // tiers itself. Report none rather than a number that would mean something else.
         {"ram_kv_window", nullptr},
         {"ram_kv_budget_bytes", nullptr},
         {"max_pending", options.max_pending_requests},
-        {"spec", options.speculative.backend == SpeculativeBackend::Mtp ? nlohmann::json("mtp") : nlohmann::json(nullptr)},
-        {"draft_tokens", options.speculative.draft_tokens},
+        {"spec", speculative_backend == "none" ? nlohmann::json(nullptr) : nlohmann::json(speculative_backend)},
+        {"draft_tokens", draft_tokens},
     };
 
     nlohmann::json cache = {
@@ -722,10 +739,15 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
         {"free", max_context > 0 ? std::max(0.0, static_cast<double>(max_context) - last.prompt_tokens - last.output_tokens) : 0},
     };
 
+    const std::string build_version =
+        options.build_version.empty() ? std::string("unknown") : options.build_version;
     nlohmann::json version = {
-        {"string", options.build_version.empty() ? std::string("unknown") : options.build_version},
+        {"string", build_version},
         {"commit", ""},
         {"built", options.build_toolchain},
+        // NINFER_BUILD_ID may be a git-describe string rather than a bare commit. Expose it
+        // under its own name instead of presenting it as an exact Git commit or build time.
+        {"build_id", build_id_from_version(build_version)},
     };
 
     return {
