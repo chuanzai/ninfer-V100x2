@@ -4,17 +4,25 @@
 #include "core/host_worker_pool.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <list>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace ninfer::models::qwen3_5::frontend {
 namespace {
@@ -76,6 +84,185 @@ std::uint32_t resolve_threads(std::uint32_t requested) {
     const unsigned detected = std::thread::hardware_concurrency();
     return std::min<std::uint32_t>(detected == 0 ? 1U : detected, 16U);
 }
+
+// Optional disk tier for final vision embeddings: one file per VisionEmbeddingKey under the
+// configured directory, validated against the full key so stale or foreign files are misses.
+// Writes are atomic (temporary file + rename) and the directory is pruned oldest-first to 3/4 of
+// its budget when it grows past the limit. Only embeddings are persisted; prepared patches stay
+// in RAM, since re-preprocessing them is cheap compared with the vision tower.
+struct VisionDiskTier {
+    static constexpr std::size_t kHeaderBytes = 96;
+    static constexpr char kMagic[8]          = {'N', 'F', 'V', 'E', 'M', 'B', 'D', '1'};
+    static constexpr std::uint32_t kVersion  = 1;
+
+    static void put32(std::uint8_t* out, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) { out[i] = static_cast<std::uint8_t>(value >> (8 * i)); }
+    }
+    static void put64(std::uint8_t* out, std::uint64_t value) {
+        for (int i = 0; i < 8; ++i) { out[i] = static_cast<std::uint8_t>(value >> (8 * i)); }
+    }
+    static std::uint32_t get32(const std::uint8_t* in) {
+        return std::uint32_t(in[0]) | (std::uint32_t(in[1]) << 8) |
+               (std::uint32_t(in[2]) << 16) | (std::uint32_t(in[3]) << 24);
+    }
+    static std::uint64_t get64(const std::uint8_t* in) {
+        std::uint64_t value = 0;
+        for (int i = 7; i >= 0; --i) { value = (value << 8) | in[i]; }
+        return value;
+    }
+    static std::string hex(const std::array<std::uint8_t, 32>& digest) {
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string text(64, '0');
+        for (std::size_t i = 0; i < digest.size(); ++i) {
+            text[2 * i]     = digits[digest[i] >> 4];
+            text[2 * i + 1] = digits[digest[i] & 0xF];
+        }
+        return text;
+    }
+
+    void configure(std::string directory_text, std::size_t limit_bytes) {
+        std::lock_guard lock(mutex);
+        enabled_          = false;
+        limit_bytes_      = limit_bytes;
+        bytes_            = 0;
+        directory_.clear();
+        if (directory_text.empty() || limit_bytes == 0) { return; }
+        std::error_code ec;
+        std::filesystem::create_directories(directory_text, ec);
+        if (ec) { return; }
+        directory_ = std::filesystem::path(std::move(directory_text));
+        enabled_   = true;
+        prune_locked(true);
+    }
+
+    [[nodiscard]] bool enabled() const {
+        std::lock_guard lock(mutex);
+        return enabled_;
+    }
+    [[nodiscard]] std::size_t capacity_bytes() const {
+        std::lock_guard lock(mutex);
+        return enabled_ ? limit_bytes_ : 0;
+    }
+
+    [[nodiscard]] bool load(const runtime::VisionEmbeddingKey& key, const MediaCacheKey& media,
+                            std::span<std::uint16_t> out) const {
+        std::filesystem::path base;
+        {
+            std::lock_guard lock(mutex);
+            if (!enabled_) { return false; }
+            base = directory_;
+        }
+        if (key.elements() != out.size()) { return false; }
+        std::ifstream in(base / (hex(media.digest) + ".emb"), std::ios::binary);
+        if (!in) { return false; }
+        std::array<std::uint8_t, kHeaderBytes> header{};
+        if (!in.read(reinterpret_cast<char*>(header.data()),
+                     static_cast<std::streamsize>(header.size()))) {
+            return false;
+        }
+        if (std::memcmp(header.data(), kMagic, 8) != 0 ||
+            get32(header.data() + 8) != kVersion ||
+            get32(header.data() + 12) != static_cast<std::uint32_t>(key.modality) ||
+            get64(header.data() + 16) != key.rows || get64(header.data() + 24) != key.width ||
+            std::memcmp(header.data() + 32, key.encoder.data(), key.encoder.size()) != 0 ||
+            std::memcmp(header.data() + 64, key.input.data(), key.input.size()) != 0) {
+            return false;
+        }
+        return static_cast<bool>(
+            in.read(reinterpret_cast<char*>(out.data()),
+                    static_cast<std::streamsize>(out.size_bytes())));
+    }
+
+    void store(const runtime::VisionEmbeddingKey& key, const MediaCacheKey& media,
+               std::span<const std::uint16_t> values) {
+        if (key.elements() != values.size()) { return; }
+        std::lock_guard lock(mutex);
+        if (!enabled_) { return; }
+        const std::filesystem::path path = directory_ / (hex(media.digest) + ".emb");
+        std::array<std::uint8_t, kHeaderBytes> header{};
+        std::memcpy(header.data(), kMagic, 8);
+        put32(header.data() + 8, kVersion);
+        put32(header.data() + 12, static_cast<std::uint32_t>(key.modality));
+        put64(header.data() + 16, key.rows);
+        put64(header.data() + 24, key.width);
+        std::memcpy(header.data() + 32, key.encoder.data(), key.encoder.size());
+        std::memcpy(header.data() + 64, key.input.data(), key.input.size());
+        const std::filesystem::path temporary =
+            path.string() + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            if (!out) { return; }
+            out.write(reinterpret_cast<const char*>(header.data()),
+                      static_cast<std::streamsize>(header.size()));
+            out.write(reinterpret_cast<const char*>(values.data()),
+                      static_cast<std::streamsize>(values.size_bytes()));
+            out.close();
+            if (!out) {
+                std::error_code ec;
+                std::filesystem::remove(temporary, ec);
+                return;
+            }
+        }
+        std::error_code ec;
+        std::uintmax_t previous = 0;
+        if (std::filesystem::exists(path, ec)) { previous = std::filesystem::file_size(path, ec); }
+        if (ec) { previous = 0; }
+        std::filesystem::rename(temporary, path, ec);
+        if (ec) {
+            std::error_code remove_ec;
+            std::filesystem::remove(temporary, remove_ec);
+            return;
+        }
+        bytes_ = bytes_ >= previous ? bytes_ - static_cast<std::size_t>(previous) : 0;
+        bytes_ += values.size_bytes();
+        if (bytes_ > limit_bytes_) { prune_locked(false); }
+    }
+
+    std::size_t bytes() const {
+        std::lock_guard lock(mutex);
+        return enabled_ ? bytes_ : 0;
+    }
+
+private:
+    struct File {
+        std::filesystem::file_time_type time;
+        std::filesystem::path path;
+        std::uintmax_t bytes;
+    };
+    void prune_locked(bool force) {
+        if (!enabled_ || limit_bytes_ == 0) { return; }
+        if (!force && bytes_ <= limit_bytes_) { return; }
+        std::error_code ec;
+        std::vector<File> files;
+        std::uintmax_t total = 0;
+        for (std::filesystem::directory_iterator it(directory_, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            if (!it->is_regular_file(ec) || it->path().extension() != ".emb") { continue; }
+            const auto size = it->file_size(ec);
+            if (ec) { break; }
+            files.push_back({it->last_write_time(ec), it->path(), size});
+            total += size;
+        }
+        if (ec) { return; }
+        bytes_ = static_cast<std::size_t>(total);
+        if (total <= limit_bytes_) { return; }
+        std::sort(files.begin(), files.end(),
+                  [](const File& left, const File& right) { return left.time < right.time; });
+        const std::uintmax_t target = static_cast<std::uintmax_t>(limit_bytes_ / 4 * 3);
+        for (const File& file : files) {
+            if (total <= target) { break; }
+            std::error_code remove_ec;
+            if (std::filesystem::remove(file.path, remove_ec)) { total -= file.bytes; }
+        }
+        bytes_ = static_cast<std::size_t>(total);
+    }
+
+    mutable std::mutex mutex;
+    std::filesystem::path directory_;
+    std::size_t limit_bytes_ = 0;
+    std::size_t bytes_       = 0;
+    bool enabled_            = false;
+};
 
 } // namespace
 
@@ -181,12 +368,14 @@ struct MediaPreprocessCache::Impl {
         std::uint64_t singleflight_waits = 0;
         std::uint64_t evictions          = 0;
         std::uint64_t oversize_bypasses  = 0;
-        std::uint64_t embedding_hits     = 0;
-        std::uint64_t embedding_misses   = 0;
+        std::uint64_t embedding_hits      = 0;
+        std::uint64_t embedding_misses    = 0;
+        std::uint64_t embedding_disk_hits = 0;
     };
 
     Impl(std::size_t capacity_bytes, std::size_t live_capacity_bytes,
-         std::uint32_t requested_threads)
+         std::uint32_t requested_threads, std::string disk_directory = {},
+         std::size_t disk_capacity_bytes = 0)
         : threads(resolve_threads(requested_threads)),
           state(std::make_shared<State>(capacity_bytes, live_capacity_bytes)),
           request_gate(std::make_shared<MediaPreparationGate>(live_capacity_bytes)),
@@ -198,6 +387,7 @@ struct MediaPreprocessCache::Impl {
         if (threads == 0 || threads > 64) {
             throw std::invalid_argument("media preprocessing threads must be in [1,64]");
         }
+        disk.configure(std::move(disk_directory), disk_capacity_bytes);
     }
 
     [[nodiscard]] std::shared_ptr<qwen3_5::PreparedMediaPayload>
@@ -265,16 +455,56 @@ struct MediaPreprocessCache::Impl {
             });
     }
 
+    // Retain an embedding loaded from disk in the same LRU and budget as freshly captured ones;
+    // returns the payload even when it could not be retained.
+    [[nodiscard]] std::shared_ptr<const qwen3_5::PreparedMediaPayload>
+    retain_loaded_payload(const MediaCacheKey& key, const std::shared_ptr<const qwen3_5::PreparedMediaPayload>& payload) {
+        auto& state_ref        = *state;
+        const std::size_t bytes = payload->span().size_bytes();
+        std::lock_guard lock(state_ref.mutex);
+        ++state_ref.embedding_disk_hits;
+        if (auto found = state_ref.ready.find(key); found != state_ref.ready.end()) {
+            state_ref.lru.splice(state_ref.lru.begin(), state_ref.lru, found->second.lru);
+            return found->second.media.payload;
+        }
+        if (bytes <= state_ref.capacity_bytes) {
+            while (state_ref.retained_bytes > state_ref.capacity_bytes - bytes) {
+                if (!state_ref.evict_one_locked()) { break; }
+            }
+            if (state_ref.retained_bytes <= state_ref.capacity_bytes - bytes) {
+                state_ref.lru.push_front(key);
+                try {
+                    state_ref.ready.emplace(
+                        key, Impl::Ready{PreparedMedia{.item = {}, .payload = payload}, bytes,
+                                         state_ref.lru.begin()});
+                    state_ref.retained_bytes += bytes;
+                } catch (...) {
+                    state_ref.lru.pop_front();
+                    throw;
+                }
+            } else {
+                ++state_ref.oversize_bypasses;
+            }
+        } else {
+            ++state_ref.oversize_bypasses;
+        }
+        return payload;
+    }
+
     const std::uint32_t threads;
     std::shared_ptr<State> state;
     std::shared_ptr<MediaPreparationGate> request_gate;
     std::shared_ptr<HostWorkerPool> workers;
+    VisionDiskTier disk;
 };
 
 MediaPreprocessCache::MediaPreprocessCache(std::size_t capacity_bytes,
                                            std::size_t live_capacity_bytes,
-                                           std::uint32_t preprocess_threads)
-    : impl_(std::make_unique<Impl>(capacity_bytes, live_capacity_bytes, preprocess_threads)) {}
+                                           std::uint32_t preprocess_threads,
+                                           std::string disk_directory,
+                                           std::size_t disk_capacity_bytes)
+    : impl_(std::make_unique<Impl>(capacity_bytes, live_capacity_bytes, preprocess_threads,
+                                   std::move(disk_directory), disk_capacity_bytes)) {}
 
 MediaPreprocessCache::~MediaPreprocessCache() = default;
 
@@ -550,7 +780,14 @@ MediaPreprocessCache::lookup(const runtime::VisionEmbeddingKey& key) noexcept {
     const auto elements = key.elements();
     if (!elements) { return {}; }
     try {
-        return lease_of(find_vision_embedding(embedding_media_key(key), elements));
+        const MediaCacheKey media = embedding_media_key(key);
+        if (auto hit = find_vision_embedding(media, elements)) { return lease_of(std::move(hit)); }
+        if (!impl_->disk.enabled()) { return {}; }
+        const std::shared_ptr<qwen3_5::PreparedMediaPayload> loaded =
+            impl_->try_allocate_payload(elements);
+        if (!loaded) { return {}; }
+        if (!impl_->disk.load(key, media, loaded->mutable_span())) { return {}; }
+        return lease_of(impl_->retain_loaded_payload(media, loaded));
     } catch (...) { return {}; }
 }
 
@@ -562,7 +799,9 @@ runtime::VisionEmbeddingLease MediaPreprocessCache::capture(const runtime::Visio
     try {
         media = embedding_media_key(key);
     } catch (const std::bad_alloc&) { return {}; }
-    return lease_of(capture_vision_embedding(media, elements, write));
+    const auto payload = capture_vision_embedding(media, elements, write);
+    if (payload && impl_->disk.enabled()) { impl_->disk.store(key, media, payload->span()); }
+    return lease_of(payload);
 }
 
 void MediaPreprocessCache::clear() noexcept {
@@ -586,7 +825,9 @@ MediaCacheStats MediaPreprocessCache::stats() const {
         out.oversize_bypasses   = impl_->state->oversize_bypasses;
         out.embedding_hits      = impl_->state->embedding_hits;
         out.embedding_misses    = impl_->state->embedding_misses;
+        out.embedding_disk_hits = impl_->state->embedding_disk_hits;
     }
+    out.disk_capacity_bytes                = impl_->disk.capacity_bytes();
     out.live_bytes                         = impl_->state->account->current();
     const HostWorkerPool::Snapshot workers = impl_->workers->snapshot();
     out.preprocess_threads                 = workers.threads;

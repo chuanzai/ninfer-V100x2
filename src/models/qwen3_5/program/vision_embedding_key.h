@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace ninfer::models::qwen3_5 {
 
@@ -23,6 +25,30 @@ namespace ninfer::models::qwen3_5 {
         out[i] = static_cast<std::uint8_t>(instance >> (8 * i));
     }
     return out;
+}
+
+// Stable encoder identity: the artifact's content id and the model family (plus the key format
+// version), so a disk-backed cache finds rows again after a restart but never across artifacts.
+[[nodiscard]] inline runtime::VisionDigest
+vision_encoder_digest(std::span<const std::byte> artifact_id, std::string_view family) noexcept {
+    try {
+        constexpr std::string_view domain = "ninfer.vision.encoder.v1:";
+        std::array<std::uint8_t, 160> bytes{};
+        std::size_t used = 0;
+        const auto append = [&](const void* data, std::size_t size) {
+            if (used + size > bytes.size()) { return false; }
+            const auto* in = static_cast<const std::uint8_t*>(data);
+            std::copy(in, in + size, bytes.begin() + static_cast<std::ptrdiff_t>(used));
+            used += size;
+            return true;
+        };
+        if (!append(domain.data(), domain.size()) ||
+            !append(family.data(), family.size()) || !append("\0", 1) ||
+            !append(artifact_id.data(), artifact_id.size())) {
+            return {};
+        }
+        return frontend::sha256(std::span<const std::uint8_t>(bytes.data(), used));
+    } catch (...) { return {}; }
 }
 
 // Names the embeddings of `rows` soft tokens an encoder makes of `item`'s patches from value
@@ -77,6 +103,16 @@ struct VisionEmbeddings {
                     ? frontend_cache
                     : nullptr),
           encoder(vision_encoder_instance()) {}
+
+    // With the loaded artifact's id the encoder's name is stable across restarts (disk cache).
+    VisionEmbeddings(runtime::VisionEmbeddingCache* frontend_cache, const EngineOptions& options,
+                     std::span<const std::byte> artifact_id, std::string_view family)
+        : cache(options.enable_vision && options.vision_embedding_cache &&
+                        options.media_cache_bytes != 0
+                    ? frontend_cache
+                    : nullptr),
+          encoder(artifact_id.empty() ? vision_encoder_instance()
+                                      : vision_encoder_digest(artifact_id, family)) {}
 
     // vision_embedding_key() of this encoder; empty without a cache.
     [[nodiscard]] runtime::VisionEmbeddingKey key(const VisionItem& item,

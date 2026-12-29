@@ -36,6 +36,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <fstream>
 #include <memory>
@@ -1367,9 +1368,29 @@ public:
                     std::to_string((item_tokens * token_bytes + (1ULL << 20) - 1) >> 20) +
                     " MiB)");
             }
+            // Optional disk tier for final vision embeddings, like the master branch's
+            // NINFER_QWEN4_VISION_CACHE_DIR: off unless a directory is named. A directory needs
+            // NINFER_MEDIA_CACHE_DISK_MIB (default 4096; 0 disables the tier).
+            std::string media_cache_dir;
+            if (const char* env_dir = std::getenv("NINFER_MEDIA_CACHE_DIR"); env_dir && *env_dir) {
+                media_cache_dir = env_dir;
+            }
+            std::size_t media_cache_disk_bytes = 4096ULL << 20;
+            if (const char* env_mib = std::getenv("NINFER_MEDIA_CACHE_DISK_MIB");
+                env_mib && *env_mib) {
+                char* end = nullptr;
+                const auto mib = std::strtoull(env_mib, &end, 10);
+                if (!end || *end != '\0' || mib > 1048576ULL) {
+                    media_cache_disk_bytes = 4096ULL << 20;
+                } else {
+                    media_cache_disk_bytes = static_cast<std::size_t>(mib) << 20;
+                }
+            }
+            if (media_cache_dir.empty()) { media_cache_disk_bytes = 0; }
             media_cache = std::make_shared<fi::MediaPreprocessCache>(
                 options.media_cache_bytes, options.media_live_bytes,
-                options.media_preprocess_threads);
+                options.media_preprocess_threads, std::move(media_cache_dir),
+                media_cache_disk_bytes);
         }
         if (!tokenizer || resources.public_token_count != tokenizer->vocab_size()) {
             throw std::invalid_argument(

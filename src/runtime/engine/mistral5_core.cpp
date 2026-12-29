@@ -332,7 +332,8 @@ ConstructedMistral5 construct_mistral5(const EngineOptions& options, DeviceConte
     run.expert_parallel    = options.tensor_parallel;
     run.expert_split       = options.tensor_split;
     run.embeddings = models::qwen3_5::VisionEmbeddings(instance->frontend.vision_embedding_cache(),
-                                                       options);
+                                                       options, model->info().artifact_id,
+                                                       "mistral5");
     run.expert_route_bias  = hybrid.route_bias;
     run.expert_route_bias_prompts = hybrid.route_bias_prompts;
     run.fast_prefill              = options.fast_prefill;

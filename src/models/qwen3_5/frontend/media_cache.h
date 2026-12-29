@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace ninfer::models::qwen3_5::frontend {
@@ -93,6 +94,8 @@ struct MediaCacheStats {
     std::uint64_t oversize_bypasses  = 0;
     std::uint64_t embedding_hits     = 0;
     std::uint64_t embedding_misses   = 0;
+    std::size_t disk_capacity_bytes  = 0;
+    std::uint64_t embedding_disk_hits = 0;
 };
 
 class MediaPreprocessCache : public runtime::VisionEmbeddingCache {
@@ -100,7 +103,9 @@ public:
     using Builder = std::function<PreparedMedia()>;
 
     MediaPreprocessCache(std::size_t capacity_bytes, std::size_t live_capacity_bytes,
-                         std::uint32_t preprocess_threads = 0);
+                         std::uint32_t preprocess_threads = 0,
+                         std::string disk_directory     = {},
+                         std::size_t disk_capacity_bytes = 0);
     ~MediaPreprocessCache() override;
 
     MediaPreprocessCache(const MediaPreprocessCache&)            = delete;

@@ -1505,7 +1505,8 @@ struct Qwen4ExpCore::Impl {
           pending_timeout(options.pending_timeout_ms),
           domain(i.model->resources().public_token_count),
           structured_output(options.structured_output),
-          encoded_media(i.frontend.vision_embedding_cache(), options),
+          encoded_media(i.frontend.vision_embedding_cache(), options,
+                        i.model->info().artifact_id, "qwen4_exp"),
           reuse_prefixes(options.context_cache.enabled),
           stable_chunk(options.context_cache.stable_prefill ? i.executor->options().prefill_chunk
                                                             : 0),

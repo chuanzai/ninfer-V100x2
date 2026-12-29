@@ -1526,7 +1526,8 @@ ConstructedModel construct_model(const EngineOptions& requested, DeviceContext& 
     instance->program = models::qwen3_5::create_program(
         instance->parameters, std::move(sequence), device, options.startup_observer,
         std::move(experts), instance->steering.get(),
-        {instance->frontend.vision_embedding_cache(), options});
+        {instance->frontend.vision_embedding_cache(), options,
+         instance->model->info().artifact_id, "qwen3_5"});
     if (const std::string routes = instance->program->tensor_parallel_routes(); !routes.empty()) {
         publish_diagnostic(options.diagnostic_observer, DiagnosticLevel::Info, "%s",
                            routes.c_str());

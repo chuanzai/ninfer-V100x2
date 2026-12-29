@@ -298,7 +298,8 @@ ConstructedMuseGlimmer construct_muse_glimmer(const EngineOptions& options, Devi
     executor.image_cells   = image_cells;
     executor.frame_cells   = frame_cells;
     executor.embeddings =
-        models::qwen3_5::VisionEmbeddings(instance->frontend.vision_embedding_cache(), options);
+        models::qwen3_5::VisionEmbeddings(instance->frontend.vision_embedding_cache(), options,
+                                          model->info().artifact_id, "muse_glimmer");
     // Causal scoring keeps no context between requests.
     executor.checkpoints =
         options.context_cache.enabled && options.purpose == EnginePurpose::Generation;
