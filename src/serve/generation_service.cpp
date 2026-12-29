@@ -977,6 +977,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.thinking            = result.thinking;
     outcome.bad_words           = result.bad_words;
     outcome.kv_parks            = result.kv_parks;
+    outcome.admission_lane      = result.admission_lane;
     outcome.finish_reason       = result.finish_reason;
     outcome.matched_stop_string = std::move(result.matched_stop_string);
 

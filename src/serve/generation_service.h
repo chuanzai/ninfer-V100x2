@@ -88,6 +88,8 @@ struct GenerationOutcome {
     ninfer::ThinkingBudgetStats thinking;
     ninfer::BadWordsStats bad_words;
     std::uint32_t kv_parks = 0;
+    // The 1-based engine lane that ran this request; 0 when it never took a lane.
+    std::uint32_t admission_lane = 0;
     ninfer::FinishReason finish_reason = ninfer::FinishReason::OutputLimit;
     std::optional<std::string> matched_stop_string;
     GenerationMetrics metrics;

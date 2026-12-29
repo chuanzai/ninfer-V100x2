@@ -33,6 +33,9 @@ struct RequestLogContext {
     ninfer::ResolvedSamplingParameters sampling;
     double acquisition_seconds = 0.0;
     ninfer::PromptPreparationStats preparation;
+    // The engine request id this context's request was submitted with; 0 when it never took an
+    // engine lane. The HTTP layer maps it to this HTTP request id for the console's lane view.
+    std::uint64_t engine_request_id = 0;
 };
 
 struct RequestLogMetadata {

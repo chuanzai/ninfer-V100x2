@@ -791,6 +791,9 @@ struct GenerationResult {
     std::uint32_t kv_parks = 0;
     // Engine::submit_branches: one record per branch, in order; empty for every other request.
     std::vector<BranchResult> branches;
+    // The 1-based engine lane that ran this request; 0 when it never took a lane (held entirely
+    // by a prefix-cache memo, or completed before admission).
+    std::uint32_t admission_lane = 0;
 };
 
 } // namespace ninfer

@@ -437,6 +437,15 @@ std::shared_ptr<HttpServer::RequestLifecycle> HttpServer::begin_request(RequestL
 }
 
 void HttpServer::record_request_start(const RequestLogContext& context) {
+    {
+        std::lock_guard lock(engine_req_mutex_);
+        if (context.engine_request_id != 0) {
+            engine_to_http_req_[context.engine_request_id] = context.id;
+            while (engine_to_http_req_.size() > 512) {
+                engine_to_http_req_.erase(engine_to_http_req_.begin());
+            }
+        }
+    }
     request_jsonl_.write_request_start(context);
     operational_log_.request_start(context);
 }
@@ -453,6 +462,16 @@ void HttpServer::record_request_rejected(const RequestRejectionLogContext& conte
 
 void HttpServer::record_request_done(const RequestLogContext& context,
                                      const GenerationOutcome& outcome) {
+    {
+        std::lock_guard lock(engine_req_mutex_);
+        for (auto it = engine_to_http_req_.begin(); it != engine_to_http_req_.end();) {
+            if (it->second == context.id) {
+                it = engine_to_http_req_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     request_jsonl_.write_request_done(context, outcome);
     metrics_.record_done(outcome);
     operational_log_.request_done(context, outcome);
@@ -461,6 +480,16 @@ void HttpServer::record_request_done(const RequestLogContext& context,
 
 void HttpServer::record_request_failure(const RequestLogContext& context,
                                         const RequestFailure& failure) {
+    {
+        std::lock_guard lock(engine_req_mutex_);
+        for (auto it = engine_to_http_req_.begin(); it != engine_to_http_req_.end();) {
+            if (it->second == context.id) {
+                it = engine_to_http_req_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     request_jsonl_.write_request_error(context, failure.machine_message);
     metrics_.record_failure();
     operational_log_.request_failure(context, failure);
@@ -913,9 +942,8 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
     }
     bool sampled = false;
     // Single-model view: the first service the registry holds, through the same
-    // side-effect-free accessor the periodic stats reporter uses. Per-lane Executor
-    // snapshots do not exist on this layer, so lanes stay empty and overview() falls
-    // back to the aggregate RuntimeStats counters.
+    // side-effect-free accessor the periodic stats reporter uses. RuntimeStats carries the
+    // per-lane snapshots (lane_count entries) the console's channel view renders.
     registry_->for_each_service([&](const std::string& id, GenerationService& service) {
         if (sampled) {
             return;
@@ -937,6 +965,18 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
         snapshot.prefilling_requests     = stats.prefilling_requests;
         snapshot.decode_ready_requests   = stats.decode_ready_requests;
         snapshot.waiting_requests        = stats.waiting_requests;
+        snapshot.lanes.reserve(stats.lane_count);
+        for (std::uint32_t i = 0; i < stats.lane_count; ++i) {
+            const ninfer::RuntimeLaneStats& source = stats.lanes[i];
+            ConsoleEngineStats::LaneStats lane;
+            lane.occupied         = source.occupied;
+            lane.prefilling       = source.prefilling;
+            lane.decode_ready     = source.decode_ready;
+            lane.prompt_tokens    = source.prompt_tokens;
+            lane.generated_tokens = source.generated_tokens;
+            lane.request_id       = source.request_id;
+            snapshot.lanes.push_back(lane);
+        }
         const ninfer::ResidencyStatus residency = service.residency();
         snapshot.residency_state = residency.state == ninfer::ModelResidency::Suspended
                                        ? "suspended"
@@ -944,6 +984,10 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
         snapshot.retained_host_bytes =
             residency.host_snapshot_bytes + residency.host_reserved_bytes;
     });
+    {
+        std::lock_guard lock(engine_req_mutex_);
+        snapshot.engine_to_http_requests = engine_to_http_req_;
+    }
     snapshot.attached = sampled;
     return snapshot;
 }

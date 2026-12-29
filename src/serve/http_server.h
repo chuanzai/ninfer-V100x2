@@ -303,6 +303,10 @@ private:
     httplib::Server stats_server_;
     std::thread stats_listener_;
     std::atomic<std::uint64_t> request_seq_{0};
+    // Maps engine request id -> HTTP request id for live requests, so the console can tag lanes
+    // with the request that occupies them. Entries are erased when the request completes.
+    mutable std::mutex engine_req_mutex_;
+    std::map<std::uint64_t, std::uint64_t> engine_to_http_req_;
     std::mutex stats_mutex_;
     std::condition_variable stats_cv_;
     std::thread stats_thread_;

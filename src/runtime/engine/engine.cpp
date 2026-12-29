@@ -1136,6 +1136,7 @@ public:
         virtual ~Concept() = default;
         virtual GenerationResult wait(OutputSink* sink, const CancellationView& cancellation) = 0;
         virtual std::optional<std::uint32_t> effective_thinking_budget() const noexcept       = 0;
+        virtual std::uint64_t engine_request_id() const noexcept                               = 0;
     };
 
     template <class Submission>
@@ -1150,6 +1151,10 @@ public:
 
         std::optional<std::uint32_t> effective_thinking_budget() const noexcept override {
             return submission_.effective_thinking_budget();
+        }
+
+        std::uint64_t engine_request_id() const noexcept override {
+            return submission_.engine_request_id();
         }
 
     private:
@@ -1185,6 +1190,10 @@ public:
         return state_->effective_thinking_budget();
     }
 
+    [[nodiscard]] std::uint64_t engine_request_id() const noexcept {
+        return state_->engine_request_id();
+    }
+
 private:
     std::unique_ptr<Concept> state_;
     ResolvedSamplingParameters sampling_;
@@ -1207,6 +1216,10 @@ const ResolvedSamplingParameters& GenerationHandle::resolved_sampling() const no
 
 std::optional<std::uint32_t> GenerationHandle::effective_thinking_budget() const noexcept {
     return impl_ != nullptr ? impl_->effective_thinking_budget() : std::nullopt;
+}
+
+std::uint64_t GenerationHandle::engine_request_id() const noexcept {
+    return impl_ != nullptr ? impl_->engine_request_id() : 0;
 }
 
 GenerationResult GenerationHandle::wait(OutputSink* sink, const CancellationView& cancellation) {
@@ -2398,6 +2411,9 @@ struct ImmediateSubmission {
     [[nodiscard]] std::optional<std::uint32_t> effective_thinking_budget() const noexcept {
         return result.thinking.effective_budget;
     }
+
+    // A request that completed at submission never took an engine lane.
+    [[nodiscard]] std::uint64_t engine_request_id() const noexcept { return 0; }
 };
 
 } // namespace

@@ -236,13 +236,15 @@ public:
         ~Submission() { reset(); }
 
         Submission(Submission&& other) noexcept
-            : owner_(std::exchange(other.owner_, nullptr)), request_(std::move(other.request_)),
+            : owner_(std::exchange(other.owner_, nullptr)), request_id_(other.request_id_),
+              request_(std::move(other.request_)),
               effective_thinking_budget_(other.effective_thinking_budget_) {}
 
         Submission& operator=(Submission&& other) noexcept {
             if (this != &other) {
                 reset();
                 owner_   = std::exchange(other.owner_, nullptr);
+                request_id_ = other.request_id_;
                 request_ = std::move(other.request_);
                 effective_thinking_budget_ = other.effective_thinking_budget_;
             }
@@ -270,10 +272,15 @@ public:
             return effective_thinking_budget_;
         }
 
+        // Fixed at submission: the engine request id this handle occupies a lane with. wait()
+        // moves the request out, so the id is cached here rather than read from the session.
+        [[nodiscard]] std::uint64_t engine_request_id() const noexcept { return request_id_; }
+
     private:
         Submission(EngineCore& owner, std::shared_ptr<Request> request,
                    std::optional<std::uint32_t> effective_thinking_budget) noexcept
-            : owner_(&owner), request_(std::move(request)),
+            : owner_(&owner), request_id_(request != nullptr ? request->id : 0),
+              request_(std::move(request)),
               effective_thinking_budget_(effective_thinking_budget) {}
 
         void reset() noexcept {
@@ -284,6 +291,7 @@ public:
         }
 
         EngineCore* owner_ = nullptr;
+        std::uint64_t request_id_ = 0;
         std::shared_ptr<Request> request_;
         std::optional<std::uint32_t> effective_thinking_budget_;
 
@@ -1008,13 +1016,22 @@ private:
         for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
             if (slots_[lane] == nullptr) { continue; }
             ++snapshot.running_requests;
-            if (slots_[lane]->is_prefilling() && !slots_[lane]->capture_pending) {
-                ++snapshot.prefilling_requests;
-            }
+            const bool lane_prefilling =
+                slots_[lane]->is_prefilling() && !slots_[lane]->capture_pending;
+            if (lane_prefilling) { ++snapshot.prefilling_requests; }
             if (slots_[lane]->is_decode_ready()) { ++snapshot.decode_ready_requests; }
             if (slots_[lane]->capture_pending) { ++snapshot.capture_pending_requests; }
             if (slots_[lane]->terminal_reason) { ++snapshot.terminal_pending_requests; }
+            RuntimeLaneStats& lane_snapshot = snapshot.lanes[lane];
+            lane_snapshot.occupied         = true;
+            lane_snapshot.prefilling       = lane_prefilling;
+            lane_snapshot.decode_ready     = slots_[lane]->is_decode_ready();
+            lane_snapshot.prompt_tokens    = slots_[lane]->prompt_summary.prompt_tokens;
+            lane_snapshot.generated_tokens =
+                static_cast<std::uint32_t>(slots_[lane]->generated.size());
+            lane_snapshot.request_id = slots_[lane]->id;
         }
+        snapshot.lane_count = max_concurrency_;
         std::vector<SlotState> slot_snapshot;
         if constexpr (kLegacyContextCache) { slot_snapshot = collect_slot_states(); }
         detail_range.reset();
@@ -1644,6 +1661,9 @@ private:
         result.timings.total_seconds =
             request->prepare_seconds +
             std::chrono::duration<double>(Clock::now() - request->submitted).count();
+        // Captured before the resets below: the 1-based lane this request ran on, 0 when it
+        // never took one.
+        result.admission_lane = request->lane ? request->lane->value + 1U : 0U;
         request->sequence.reset();
         request->lane.reset();
         request->budget.reset();

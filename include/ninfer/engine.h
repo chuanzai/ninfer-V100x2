@@ -53,6 +53,10 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept;
     [[nodiscard]] const ResolvedSamplingParameters& resolved_sampling() const noexcept;
     [[nodiscard]] std::optional<std::uint32_t> effective_thinking_budget() const noexcept;
+    // The engine request id occupying this handle's lane while it runs; 0 for a handle whose
+    // request completed at submission and never took a lane. The serve layer maps it to HTTP
+    // request ids for the console's live lane view.
+    [[nodiscard]] std::uint64_t engine_request_id() const noexcept;
 
     GenerationResult wait(OutputSink* sink = nullptr, const CancellationView& cancellation = {});
 

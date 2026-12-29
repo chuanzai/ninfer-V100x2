@@ -5,6 +5,8 @@
 
 #include "ninfer/observability/resources.h"
 
+#include "ninfer/base.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +53,17 @@ struct ResidencyStatus {
     // The last failed resume; cleared by the next successful one. The model stays suspended and a
     // later resume retries.
     std::string last_error;
+};
+
+// Point-in-time per-lane snapshot for the management console's live lane view. Published with
+// RuntimeStats on the Engine's stats path; an idle lane reports occupied=false and request_id=0.
+struct RuntimeLaneStats {
+    bool occupied     = false; // the lane's slot holds a request
+    bool prefilling   = false; // that request is in prefill
+    bool decode_ready = false; // that request is ready for a decode round
+    std::uint32_t prompt_tokens    = 0;
+    std::uint32_t generated_tokens = 0; // committed decode tokens so far on this lane
+    std::uint64_t request_id       = 0; // engine request id; 0 when the lane is idle
 };
 
 // Monotonic execution counters, boundary-consistent current gauges, and explicitly named last
@@ -229,6 +242,11 @@ struct RuntimeStats {
     std::uint64_t engine_recoveries = 0;
     NgramTableStats ngram_table;
     ExpertResidencyStats experts;
+
+    // Per-lane live snapshots for the console's channel view; the first lane_count entries are
+    // valid (lane_count is the Engine's max_concurrency). Filled on the stats publication path.
+    std::array<RuntimeLaneStats, kMaximumConcurrency> lanes{};
+    std::uint32_t lane_count = 0;
 };
 
 enum class ContextCostPresetSource : std::uint8_t {

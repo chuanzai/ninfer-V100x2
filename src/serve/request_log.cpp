@@ -992,6 +992,7 @@ std::string format_request_done_json(const std::string& server_instance_id, std:
              {"thinking_control_tokens", outcome.thinking.injected_tokens},
              {"thinking_control_applied", outcome.thinking.applied},
              {"post_thinking_sampling", outcome.thinking.post_thinking_sampling},
+             {"admission_lane", outcome.admission_lane},
              {"reasoning_loop_detected", outcome.thinking.loop_detected},
              {"reasoning_loop_thinking_tokens", outcome.thinking.loop_thinking_tokens},
              {"reasoning_loop_coverage", outcome.thinking.loop_coverage},
