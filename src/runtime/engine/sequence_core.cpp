@@ -977,6 +977,24 @@ struct SequenceCore<Instance>::Impl {
         stats.running_requests      = running;
         stats.prefilling_requests   = prefilling;
         stats.decode_ready_requests = decoding;
+        std::uint32_t reported_lanes = static_cast<std::uint32_t>(slots.size());
+        if (reported_lanes > static_cast<std::uint32_t>(stats.lanes.size())) {
+            reported_lanes = static_cast<std::uint32_t>(stats.lanes.size());
+        }
+        stats.lane_count = reported_lanes;
+        for (std::uint32_t lane = 0; lane < reported_lanes; ++lane) {
+            const Slot& slot = slots[lane];
+            RuntimeLaneStats& lane_stats = stats.lanes[lane];
+            lane_stats = RuntimeLaneStats{};
+            if (slot.request) {
+                lane_stats.occupied         = true;
+                lane_stats.prefilling       = !slot.request->decoding;
+                lane_stats.decode_ready     = slot.request->decoding;
+                lane_stats.prompt_tokens    = static_cast<std::uint32_t>(slot.request->prompt_tokens.size());
+                lane_stats.generated_tokens = static_cast<std::uint32_t>(slot.request->generated.size());
+                lane_stats.request_id       = slot.request->id;
+            }
+        }
         stats.device_kv_occupied_tokens     = kv_tokens;
         stats.device_main_kv_occupied_pages = kv_pages;
     }
@@ -2101,6 +2119,8 @@ struct SequenceCore<Instance>::Impl {
         result.reused_prompt_tokens            = r.reused;
         result.prefix_reuse_path               = r.reuse_path;
         result.branches                        = std::move(r.branch_results);
+        // The 1-based sequence slot this request ran on; 0 when it never reached a slot.
+        result.admission_lane = r.admitted != Clock::time_point{} ? r.slot + 1U : 0U;
         if (drafts > 0) { result.speculative = r.speculative; }
         result.timings.prepare_seconds         = r.prepare_seconds;
         result.timings.vision_seconds          = r.vision_seconds;
@@ -3889,7 +3909,8 @@ struct SequenceCore<Instance>::Impl {
 template<class Instance>
 SequenceCore<Instance>::Submission::Submission(SequenceCore<Instance>& owner, std::shared_ptr<Request> request,
                                    std::optional<std::uint32_t> budget) noexcept
-    : owner_(&owner), request_(std::move(request)), effective_thinking_budget_(budget) {}
+    : owner_(&owner), request_id_(request != nullptr ? request->id : 0),
+      request_(std::move(request)), effective_thinking_budget_(budget) {}
 
 template<class Instance>
 SequenceCore<Instance>::Submission::~Submission() {
@@ -3898,7 +3919,8 @@ SequenceCore<Instance>::Submission::~Submission() {
 
 template<class Instance>
 SequenceCore<Instance>::Submission::Submission(Submission&& other) noexcept
-    : owner_(std::exchange(other.owner_, nullptr)), request_(std::move(other.request_)),
+    : owner_(std::exchange(other.owner_, nullptr)), request_id_(other.request_id_),
+      request_(std::move(other.request_)),
       effective_thinking_budget_(other.effective_thinking_budget_) {}
 
 template<class Instance>
@@ -3906,6 +3928,7 @@ SequenceCore<Instance>::Submission& SequenceCore<Instance>::Submission::operator
     if (this != &other) {
         if (request_ != nullptr) { request_->cancelled.store(true, std::memory_order_release); }
         owner_                     = std::exchange(other.owner_, nullptr);
+        request_id_                = other.request_id_;
         request_                   = std::move(other.request_);
         effective_thinking_budget_ = other.effective_thinking_budget_;
     }

@@ -5005,20 +5005,23 @@ struct Qwen4ExpCore::Impl {
 
 Qwen4ExpCore::Submission::Submission(Qwen4ExpCore& owner, std::shared_ptr<Request> request,
                                      std::optional<std::uint32_t> budget) noexcept
-    : owner_(&owner), request_(std::move(request)), effective_thinking_budget_(budget) {}
+    : owner_(&owner), request_id_(request != nullptr ? request->id : 0),
+      request_(std::move(request)), effective_thinking_budget_(budget) {}
 
 Qwen4ExpCore::Submission::~Submission() {
     if (request_ != nullptr) { request_->cancelled.store(true, std::memory_order_release); }
 }
 
 Qwen4ExpCore::Submission::Submission(Submission&& other) noexcept
-    : owner_(std::exchange(other.owner_, nullptr)), request_(std::move(other.request_)),
+    : owner_(std::exchange(other.owner_, nullptr)), request_id_(other.request_id_),
+      request_(std::move(other.request_)),
       effective_thinking_budget_(other.effective_thinking_budget_) {}
 
 Qwen4ExpCore::Submission& Qwen4ExpCore::Submission::operator=(Submission&& other) noexcept {
     if (this != &other) {
         if (request_ != nullptr) { request_->cancelled.store(true, std::memory_order_release); }
         owner_                     = std::exchange(other.owner_, nullptr);
+        request_id_                = other.request_id_;
         request_                   = std::move(other.request_);
         effective_thinking_budget_ = other.effective_thinking_budget_;
     }

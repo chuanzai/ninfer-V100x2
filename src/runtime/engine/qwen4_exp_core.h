@@ -86,11 +86,16 @@ public:
             return effective_thinking_budget_;
         }
 
+        // Fixed at submission: the engine request id this handle occupies a slot with. wait()
+        // moves the request out, so the id is cached here rather than read from it.
+        [[nodiscard]] std::uint64_t engine_request_id() const noexcept { return request_id_; }
+
     private:
         friend class Qwen4ExpCore;
         Submission(Qwen4ExpCore& owner, std::shared_ptr<Request> request,
                    std::optional<std::uint32_t> budget) noexcept;
         Qwen4ExpCore* owner_ = nullptr;
+        std::uint64_t request_id_ = 0;
         std::shared_ptr<Request> request_;
         std::optional<std::uint32_t> effective_thinking_budget_;
     };
