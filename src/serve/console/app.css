@@ -482,6 +482,7 @@ tr.is-live td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
   align-items: baseline; gap: 10px 15px;
 }
 .about .facts dd { min-width: 0; text-wrap: pretty; }
+.about .device-card .facts dd { justify-content: flex-start; text-align: left; }
 .about #aboutApi { grid-template-columns: minmax(138px, max-content) minmax(0, 1fr); row-gap: 2px; }
 .sampling-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .sampling-grid h4 { margin: 0; font-size: 13px; font-weight: 700; }
