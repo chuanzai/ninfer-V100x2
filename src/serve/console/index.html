@@ -236,10 +236,10 @@
   <!-- 关于 -->
   <section class="view" id="view-about" hidden>
     <div class="about">
-      <div class="card"><h3>模型与引擎</h3><dl id="aboutModel" class="facts"></dl></div>
-      <div class="card"><h3>本机</h3><dl id="aboutMachine" class="facts"></dl></div>
-      <div class="card"><h3>构建版本</h3><dl id="aboutVersion" class="facts"></dl></div>
-      <div class="card">
+      <div class="card model-info"><h3>模型与引擎</h3><dl id="aboutModel" class="facts"></dl></div>
+      <div class="card device-card"><h3>本机</h3><dl id="aboutMachine" class="facts"></dl></div>
+      <div class="card about-version"><h3>构建版本</h3><dl id="aboutVersion" class="facts"></dl></div>
+      <div class="card connect-card">
         <h3>连接工具</h3>
         <p class="hint">兼容 OpenAI 或 Anthropic 协议的客户端填写这些地址即可。</p>
         <dl class="facts" id="aboutApi">
@@ -248,7 +248,15 @@
           <dt>模型名</dt><dd><code id="aboutModelName">—</code><button class="copy-icon" data-copy="aboutModelName" title="复制" aria-label="复制">⧉</button></dd>
         </dl>
       </div>
-      <div class="card">
+      <div class="card sampling-card">
+        <h3>默认采样</h3>
+        <p class="hint" id="aboutSamplingNote">正在读取模型采样预设…</p>
+        <div class="sampling-grid">
+          <section><h4>思考模式</h4><dl id="aboutSamplingThinking" class="facts"></dl></section>
+          <section><h4>非思考模式</h4><dl id="aboutSamplingNonThinking" class="facts"></dl></section>
+        </div>
+      </div>
+      <div class="card settings-card">
         <h3>设置</h3>
         <div class="about-field">
           <label for="appearanceSel">外观</label>

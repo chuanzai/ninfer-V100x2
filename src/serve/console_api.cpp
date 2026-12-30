@@ -1,6 +1,7 @@
 #include "serve/console_api.h"
 
 #include <httplib.h>
+#include "runtime/contract/sampling.h"
 
 #include <algorithm>
 #include <array>
@@ -77,6 +78,21 @@ std::string json_string(const nlohmann::json& object, const char* key) {
         return {};
     }
     return object.at(key).get<std::string>();
+}
+
+template <typename Sampling>
+nlohmann::json sampling_json(const Sampling& sampling) {
+    return {{"temperature", sampling.temperature},
+            {"top_p", sampling.top_p},
+            {"top_k", sampling.top_k},
+            {"min_p", sampling.min_p},
+            {"presence_penalty", sampling.presence_penalty},
+            {"frequency_penalty", sampling.frequency_penalty}};
+}
+
+bool has_sampling_overrides(const SamplingOverrides& overrides) {
+    return overrides.temperature || overrides.top_k || overrides.top_p || overrides.min_p ||
+           overrides.presence_penalty || overrides.frequency_penalty || overrides.seed;
 }
 
 // PCIe throughput (KB/s per GPU) is already sampled by gpu-monitor.service on
@@ -708,6 +724,31 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
         {"draft_tokens", options.speculative.draft_tokens},
     };
 
+    nlohmann::json sampling = {{"available", false}};
+    if (engine.sampling_defaults) {
+        try {
+            const auto& defaults = *engine.sampling_defaults;
+            const auto& overrides = options.sampling_overrides;
+            auto thinking = ninfer::runtime::resolve_sampling(
+                defaults, ninfer::SamplingMode::Thinking, overrides);
+            auto non_thinking = ninfer::runtime::resolve_sampling(
+                defaults, ninfer::SamplingMode::NonThinking, overrides);
+            if (options.greedy) {
+                thinking.temperature = 0.0F;
+                non_thinking.temperature = 0.0F;
+            }
+            sampling = {
+                {"available", true},
+                {"thinking", sampling_json(thinking)},
+                {"non_thinking", sampling_json(non_thinking)},
+                {"overridden", has_sampling_overrides(overrides)},
+                {"greedy", options.greedy},
+            };
+        } catch (...) {
+            sampling = {{"available", false}};
+        }
+    }
+
     nlohmann::json cache = {
         {"enabled", options.prefix_cache_tokens > 0},
         {"budget_tokens", options.prefix_cache_tokens},
@@ -736,6 +777,7 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
         {"ts", now_seconds()}, {"upstream_ok", engine.attached}, {"base_url", ""},
         {"version", version},
         {"health", health}, {"residency", residency}, {"engine", engine_json},
+        {"sampling", std::move(sampling)},
         {"service", {{"flags", nlohmann::json::object()}}},
         {"machine", machine_json()}, {"history", history_json()},
         {"live", live}, {"lanes", std::move(lanes_json)},

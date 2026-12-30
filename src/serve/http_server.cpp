@@ -494,6 +494,7 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
     snapshot.prefilling_requests     = stats.prefilling_requests;
     snapshot.decode_ready_requests   = stats.decode_ready_requests;
     snapshot.waiting_requests        = stats.waiting_requests;
+    snapshot.sampling_defaults       = service_->sampling_defaults();
     for (const auto& lane : service_->lane_stats()) {
         ConsoleEngineStats::LaneStats ls;
         ls.occupied          = lane.occupied;

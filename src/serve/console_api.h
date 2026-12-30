@@ -16,6 +16,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,8 @@ struct ConsoleEngineStats {
     std::uint32_t prefilling_requests = 0;
     std::uint32_t decode_ready_requests = 0;
     std::uint32_t waiting_requests   = 0;
+    // No live service snapshot means no sampling defaults, not a zero-valued model preset.
+    std::optional<ModelSamplingDefaults> sampling_defaults;
 
     struct LaneStats {
         bool occupied                  = false;
