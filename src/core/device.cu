@@ -116,8 +116,9 @@ struct ProbeWords {
 };
 
 // Empty when `source`, with peer access to `destination` enabled, stores into and loads from its
-// memory through a kernel and copies into it with the copy engine; otherwise what went wrong. A
-// mapping that is reported but not backed loses stores and returns garbage without an error.
+// memory through a kernel and copies into it with plain UVA cudaMemcpyAsync(DeviceToDevice);
+// otherwise what went wrong. A mapping that is reported but not backed loses stores and returns
+// garbage without an error.
 std::string probe_peer(int source, int destination) {
     constexpr unsigned long long kStored   = 0x6E696E666572A5C3ULL;
     constexpr unsigned long long kResident = 0x3C5A7065657201FFULL;
@@ -141,10 +142,10 @@ std::string probe_peer(int source, int destination) {
         peer_canary_kernel<<<1, 1>>>(remote.words, remote.words + 1, kStored, local.words);
         check_probe(cudaGetLastError(), "peer probe launch");
         check_probe(ninfer::wait_for_device(), "peer probe kernel");
-        check_probe(ninfer::copy_between_devices_and_wait(remote.words + 2, destination,
-                                                          local.words + 1, source,
-                                                          sizeof(unsigned long long)),
-                    "peer probe copy");
+        check_probe(cudaMemcpyAsync(remote.words + 2, local.words + 1, sizeof(unsigned long long),
+                                    cudaMemcpyDeviceToDevice, nullptr),
+                    "peer probe UVA copy");
+        check_probe(ninfer::wait_for_stream(nullptr), "peer probe UVA copy wait");
         check_probe(
             ninfer::copy_and_wait(&loaded, local.words, sizeof loaded, cudaMemcpyDeviceToHost),
             "peer probe readback");

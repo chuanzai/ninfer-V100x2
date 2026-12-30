@@ -61,8 +61,8 @@ mappings that drop stores, return garbage loads and can reset the host when prob
 `core/peer_preflight.h`). A pair joined directly by NVLink (NVML reports an active link of one
 card that ends at the other, `core/nvlink.h`) skips the BAR1 rule, since the mailbox fallback is a
 PCIe mechanism that NVLink transfers do not use; the IOMMU rule still applies to it. A pair that
-passes is probed once: a kernel stores into and loads from the peer's memory and the copy engine
-copies into it, and any wrong value disables peer access for that direction. Refused directions stage through pinned host memory and are reported at startup as
+passes is probed once: a kernel stores into and loads from the peer's memory and plain UVA D2D
+async copies into it, and any wrong value disables peer access for that direction. Refused directions stage through pinned host memory and are reported at startup as
 `peer access:` warnings with the reason.
 
 ## How it works
@@ -99,11 +99,13 @@ copies into it, and any wrong value disables peer access for that direction. Ref
   free memory.
 - **`StageLink`** (`core/stage_link.h`) moves the residual between stages, and the small control
   tensors (positions, KV rows, slot indices, valid columns) the layers read from rank 0, through a
-  ring of pinned-host slots. The copies are ordinary graph nodes. Decode captures the whole pass into
-  one multi-device graph, so `StageLink` tracks, per event, which capture made its last record: a wait
-  inside a capture may only target an event recorded in that capture, and an eager wait may not target
-  one whose last record was in a capture (`cudaErrorInvalidValue`, even after the graph has
-  launched).
+  ring of slots. Without verified bidirectional UVA peer access the slots are pinned host memory and
+  the copies are D2H/H2D; with `Peer` the sender writes a receiver-owned device slot with UVA D2D and
+  the receiver makes a local D2D copy. The copies are ordinary graph nodes (`cudaMemcpyPeerAsync` is
+  not used). Decode captures the whole pass into one multi-device graph, so `StageLink` tracks, per
+  event, which capture made its last record: a wait inside a capture may only target an event recorded
+  in that capture, and an eager wait may not target one whose last record was in a capture
+  (`cudaErrorInvalidValue`, even after the graph has launched).
 - **`TextContext::run_staged`** packs the control tensors on rank 0, sends each stage its block up
   front, runs stage 0, and for each later stage rebinds the context's device, stream and workspace
   (`ScopedDeviceRank`, `ScopedArenaRank`), receives the residual and control block, runs the stage's

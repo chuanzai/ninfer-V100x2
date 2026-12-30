@@ -2260,8 +2260,8 @@ struct Executor::Impl {
         return bytes + std::max(vector, matrix) + (std::size_t(1) << 20);
     }
 
-    // Between two cards StageLink stages through the host whether or not they have peer access, so
-    // peer access does not decide here: the measurement at startup picks the faster of the two.
+    // Between two cards StageLink uses Peer when eligible and StagedHost otherwise. This measurement
+    // picks the faster of mapped-host FastDecodeExchange and StageLink at startup.
     bool can_use_fast_exchange() const {
         if (device.size() < 2 || device.size() > FastDecodeExchange::kMaxRanks) { return false; }
         for (std::size_t r = 0; r < device.size(); ++r) {

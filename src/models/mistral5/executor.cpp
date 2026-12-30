@@ -44,6 +44,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -897,8 +898,15 @@ struct Core : Products {
         if (!ranges.empty()) {
             reserve(pack, input_bytes(int(n)));
             reserve(local, n * routes * sizeof(int));
+            // The stage runtime's switch also selects the Mistral 5 expert-exchange fallback for
+            // an A/B comparison of Peer and StagedHost on the same host.
+            const char* force_staged_links = std::getenv("NINFER_FORCE_STAGED_LINKS");
+            const bool force_staged_exchange =
+                force_staged_links != nullptr && force_staged_links[0] != '\0' &&
+                force_staged_links[0] != '0';
             exchange = std::make_unique<ExpertParallelExchange>(
-                device, input_bytes(int(n)), n * routes * latent * sizeof(B), false, graph_waits);
+                device, input_bytes(int(n)), n * routes * latent * sizeof(B),
+                force_staged_exchange, graph_waits);
             peers.resize(device.size());
             for (std::size_t r = 1; r < peers.size(); ++r) {
                 RankBinding bind(device, r);

@@ -59,6 +59,8 @@ ExpertParallelExchange::ExpertParallelExchange(const DeviceContext& context,
     }
     std::vector<int> devices(context.size());
     for (std::size_t r = 0; r < devices.size(); ++r) { devices[r] = context.rank(r).device; }
+    // Fan-out to several ranks on other cards keeps its shared host download. Per-rank links that
+    // exist use StageLink's Local/Peer/StagedHost selection; Mistral 5 Nano's TP2 has one such peer.
     shared_ = force_staged ? devices.size() > 2 : share_expert_input(devices);
     // Rank 0 writes every input and reads every part, so the staging buffers sit beside it.
     const GpuSocketScope beside_root(root_device_);

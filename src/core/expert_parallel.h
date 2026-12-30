@@ -20,9 +20,9 @@ namespace ninfer {
                                                        std::span<const double> room, double bytes);
 
 // Whether one download of rank 0's input serves the ranks on other cards, `devices` by rank. A
-// StageLink stages through the host between two cards, with or without peer access, and copies
-// inside the card between two ranks of one, so from two ranks on other cards their links would
-// download the same bytes more than once.
+// StageLink uses direct peer transport only when its pair is eligible; otherwise it stages through
+// the host. Multiple ranks on other cards deliberately share one host download so their links do
+// not download the same bytes more than once, even when an individual link could use Peer.
 [[nodiscard]] inline bool share_expert_input(std::span<const int> devices) {
     return std::ranges::count_if(devices, [&](int device) { return device != devices[0]; }) > 1;
 }

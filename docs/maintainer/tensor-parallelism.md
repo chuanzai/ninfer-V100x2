@@ -754,7 +754,8 @@ DSpark rounds draft there by default ([measurements](https://iamwavecut.github.i
   (`WeightReadAhead`) rejoins it before its next launch instead of at the end of the pass.
   Hy4-Flash's graphs receive the replies on rank 0's stream too. The
   exchange is a pair of StageLinks
-  per peer (pinned host memory between cards, a copy inside the card between two ranks of one),
+  per peer (UVA Peer between eligible cards, pinned host memory between other cards, a copy inside
+  the card between two ranks of one),
   legal eagerly and inside the decode graphs, whose capture the peers' streams join. Two or more
   ranks on other cards than rank 0's read one pinned copy of the input (`share_expert_input`); the
   replies keep their links. The pinned buffers come from the socket of rank 0's card

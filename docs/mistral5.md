@@ -665,6 +665,11 @@ GPU holds the other weights, the context and the head. It routes each call and s
 of their pairs. The first GPU combines a token's ten rows in the order one GPU uses, so the answers
 are those of one GPU, bit for bit. The start log names each GPU's experts.
 
+Between cards, each expert-exchange `StageLink` uses UVA D2D `Peer` only when both ranks support UVA
+and peer access is verified in both directions; otherwise it stages through pinned host memory.
+`NINFER_FORCE_STAGED_LINKS=1` forces the host path for an A/B comparison. The pipeline's explicit
+staged links remain staged; this switch affects the expert-parallel exchange.
+
 With host or disk experts the other GPUs also take weights that the first one has no room for: the
 output matrix, then the dense MLPs, then the shared experts, as many as it must give away. A call's
 rows go to the GPU that holds the matrices and its products come back. On GPUs of one model the

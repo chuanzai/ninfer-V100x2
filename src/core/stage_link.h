@@ -45,26 +45,28 @@ namespace ninfer {
 // pass (`wait_filled`, and `recv`'s) pair with the send just issued in that same pass, so they are
 // always legal.
 //
-// Two transports, chosen once from the topology:
+// Three transports, chosen once from the topology:
 //   StagedHost  D2H into a pinned host slot, then H2D on the receiver. Works between any two cards,
 //               peer access or not, and is an ordinary graph node on both sides.
 //   Local       both ranks are the same physical device: a device-to-device copy through a device
 //               slot. Tests set `force_staged` to run the real protocol on one card.
-//
-// No direct peer transport yet: cudaMemcpyPeerAsync cannot be captured, and no card measured so far
-// (2x 3090 and 2x A4000, PCIe) exposes peer access to justify writing one.
-enum class LinkTransport { StagedHost, Local };
+//   Peer        different physical devices with UVA and verified peer access in both directions:
+//               the sender's UVA cudaMemcpyAsync(DeviceToDevice) writes a slot on the receiver,
+//               then the receiver makes a local device-to-device copy. Plain UVA D2D is
+//               graph-capturable; cudaMemcpyPeerAsync is not. Asymmetric or unverified pairs stay
+//               on StagedHost because DeviceContext did not pass its UVA async probe.
+enum class LinkTransport { StagedHost, Local, Peer };
 
 struct StageLinkOptions {
     // Largest payload one slot carries.
     std::size_t slot_bytes = 0;
     std::size_t slots      = 2;
-    // Use the staged protocol even when both ranks share a physical device.
+    // Use the staged protocol even when Local or Peer would otherwise be available.
     bool force_staged = false;
 };
 
-// How many pieces an eager transfer is split into so the D2H of one piece overlaps the H2D of the
-// previous one. A pure byte-level pipeline: same bytes, same order.
+// How many pieces an eager transfer is split into so one piece's copy overlaps the previous one's
+// receive. A pure byte-level pipeline: same bytes, same order.
 inline constexpr std::size_t kLinkPipelineDepth = 4;
 // Below this the per-piece fence overhead costs more than the overlap saves.
 inline constexpr std::size_t kLinkMinimumPipelinedBytes = 256U << 10;
@@ -72,6 +74,9 @@ inline constexpr std::size_t kLinkMinimumPipelinedBytes = 256U << 10;
 class StageLink {
 public:
     // `from_rank` and `to_rank` index into `context`; they may name the same physical device.
+    // Destroy every graph executable that captured a slot before destroying or move-assigning the
+    // link. release() synchronizes both devices before freeing its memory; if that cannot be
+    // guaranteed, it deliberately leaks the CUDA allocations and events instead of freeing them.
     StageLink(const DeviceContext& context, std::size_t from_rank, std::size_t to_rank,
               StageLinkOptions options);
     ~StageLink();

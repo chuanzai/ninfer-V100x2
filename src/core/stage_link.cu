@@ -4,6 +4,7 @@
 #include "core/device_wait.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -37,6 +38,25 @@ void destroy_event(cudaEvent_t& event) noexcept {
     }
 }
 
+// A slot can be read by the receiver after the sender's last copy. Quiesce both devices before
+// releasing it; graph executables that captured the slot must already have been destroyed.
+bool quiesce_device(int device) noexcept {
+    const cudaError_t set = cudaSetDevice(device);
+    if (set != cudaSuccess) {
+        std::fprintf(stderr, "StageLink release cudaSetDevice failed: %s\n", cudaGetErrorName(set));
+        (void)cudaGetLastError();
+        return false;
+    }
+    const cudaError_t sync = ninfer::wait_for_device();
+    if (sync != cudaSuccess) {
+        std::fprintf(stderr, "StageLink release cudaDeviceSynchronize failed: %s\n",
+                     cudaGetErrorName(sync));
+        (void)cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
 // The capture `stream` is part of, or 0 outside any capture.
 unsigned long long capture_id(cudaStream_t stream) {
     unsigned long long id           = 0;
@@ -46,7 +66,7 @@ unsigned long long capture_id(cudaStream_t stream) {
 }
 
 std::size_t pieces_for(LinkTransport transport, std::size_t bytes) {
-    // A device-to-device slot has no second copy to overlap with.
+    // Local has no second cross-device copy to overlap. Peer and StagedHost pipeline large payloads.
     if (transport == LinkTransport::Local || bytes < kLinkMinimumPipelinedBytes) { return 1; }
     return kLinkPipelineDepth;
 }
@@ -65,9 +85,20 @@ StageLink::StageLink(const DeviceContext& context, std::size_t from_rank, std::s
     }
     from_device_ = context.rank(from_rank).device;
     to_device_   = context.rank(to_rank).device;
-    transport_   = (from_device_ == to_device_ && !options.force_staged)
-                       ? LinkTransport::Local
-                       : LinkTransport::StagedHost;
+    if (options.force_staged) {
+        transport_ = LinkTransport::StagedHost;
+    } else if (from_device_ == to_device_) {
+        transport_ = LinkTransport::Local;
+    } else if (context.rank(from_rank).props.unifiedAddressing &&
+               context.rank(to_rank).props.unifiedAddressing &&
+               context.peer_access(from_rank, to_rank) &&
+               context.peer_access(to_rank, from_rank)) {
+        // Both directions are required: DeviceContext probes plain UVA D2D in each direction,
+        // while this transport uses that same API on the sender's stream.
+        transport_ = LinkTransport::Peer;
+    } else {
+        transport_ = LinkTransport::StagedHost;
+    }
     ring_.resize(slots_);
 
     try {
@@ -108,6 +139,31 @@ StageLink::StageLink(const DeviceContext& context, std::size_t from_rank, std::s
 StageLink::~StageLink() { release(); }
 
 void StageLink::release() noexcept {
+    if (ring_.empty()) { return; }
+    int previous = 0;
+    bool quiesced = true;
+    const cudaError_t get = cudaGetDevice(&previous);
+    if (get != cudaSuccess) {
+        std::fprintf(stderr, "StageLink release cudaGetDevice failed: %s\n",
+                     cudaGetErrorName(get));
+        (void)cudaGetLastError();
+        quiesced = false;
+    } else {
+        if (!quiesce_device(from_device_)) { quiesced = false; }
+        if (to_device_ != from_device_ && !quiesce_device(to_device_)) { quiesced = false; }
+        if (cudaSetDevice(previous) != cudaSuccess) {
+            std::fprintf(stderr, "StageLink release could not restore the current device\n");
+            (void)cudaGetLastError();
+            quiesced = false;
+        }
+    }
+    if (!quiesced) {
+        // A failed synchronization does not prove that a peer has finished reading the slot.
+        // Leak the CUDA allocations and events rather than risk a use-after-free. Slot itself is
+        // POD, so clearing the vector drops only the host-side handles.
+        ring_.clear();
+        return;
+    }
     for (Slot& slot : ring_) {
         {
             DeviceBinding bind(from_device_);
@@ -116,12 +172,12 @@ void StageLink::release() noexcept {
         {
             DeviceBinding bind(to_device_);
             for (cudaEvent_t& event : slot.drained) { destroy_event(event); }
-            if (slot.data != nullptr && transport_ == LinkTransport::Local) {
+            if (slot.data != nullptr && transport_ != LinkTransport::StagedHost) {
                 (void)ninfer::free_device_memory(slot.data);
                 slot.data = nullptr;
             }
         }
-        if (slot.data != nullptr) {
+        if (slot.data != nullptr && transport_ == LinkTransport::StagedHost) {
             (void)ninfer::free_host_memory(slot.data);
             slot.data = nullptr;
         }
