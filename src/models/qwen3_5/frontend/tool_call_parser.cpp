@@ -1682,6 +1682,26 @@ std::optional<std::string> close_trailing_containers(std::string_view json) {
 }
 
 bool CallJson::take(char byte) {
+    if (in_string_ && !escaped_ && static_cast<unsigned char>(byte) < 0x20) {
+        // A raw control byte inside a string is not JSON as written; escape it so the call survives.
+        switch (byte) {
+        case '\b': text_.append("\\b"); break;
+        case '\f': text_.append("\\f"); break;
+        case '\n': text_.append("\\n"); break;
+        case '\r': text_.append("\\r"); break;
+        case '\t': text_.append("\\t"); break;
+        default: {
+            static constexpr char kHex[] = "0123456789abcdef";
+            const auto value             = static_cast<unsigned char>(byte);
+            text_.append("\\u00");
+            text_.push_back(kHex[value >> 4]);
+            text_.push_back(kHex[value & 0x0f]);
+            break;
+        }
+        }
+        repaired_ = true;
+        return false;
+    }
     text_.push_back(byte);
     if (in_string_) {
         if (escaped_) {

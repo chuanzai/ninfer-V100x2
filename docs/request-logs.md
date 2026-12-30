@@ -98,6 +98,8 @@ call count, empty non-string arguments omitted during normalization, schema-mism
 preserved for consumer validation, `duplicate_parameters_repaired`, and a stable fallback reason. A
 parameter named more than once in one call keeps its last value, as in JSON object syntax, and
 counts once in `duplicate_parameters_repaired` for each repeat instead of demoting the call to text.
+A raw control byte inside a string argument is escaped as its JSON escape (`\n`, `\r`, `\t`, `\b`,
+`\f`, or `\u00XX`), and the call counts as recovered.
 `forced_call_closed` reports a forced call whose closing tag (`</tool_call>`, or `<tool_call|>` for
 Gemma 4) the decoder supplied. When the strict
 pass rejects a region, `recovered` reports that a recovery pass still produced calls from it (with

@@ -1930,6 +1930,46 @@ int test_duplicate_parameter_keeps_last_value() {
     return failures;
 }
 
+// A raw control byte inside a string argument is escaped so the call's JSON reads; a control byte
+// outside a string is left as written and still breaks the call.
+int test_call_json_escapes_control_bytes() {
+    int failures = 0;
+    const auto read_all = [](const std::string& raw, fi::CallJson& json) {
+        bool closed = false;
+        for (const char byte : raw) { closed = json.take(byte); }
+        return closed;
+    };
+    {
+        fi::CallJson json;
+        const std::string raw = "{\"a\": \"x\ny\"}";
+        failures += check(read_all(raw, json) && json.repaired() &&
+                              json.text() == "{\"a\": \"x\\ny\"}",
+                          "CallJson did not escape a raw newline inside a string");
+    }
+    {
+        fi::CallJson json;
+        const std::string raw = std::string("{\"a\": \"\x01\x1f\"}");
+        failures += check(read_all(raw, json) && json.repaired() &&
+                              json.text() == "{\"a\": \"\\u0001\\u001f\"}",
+                          "CallJson did not escape the other control bytes");
+    }
+    {
+        // Control bytes that the model already escaped are left as written.
+        fi::CallJson json;
+        const std::string raw = "{\"a\": \"x\\ny\\u0001\"}";
+        failures += check(read_all(raw, json) && !json.repaired() && json.text() == raw,
+                          "CallJson changed already escaped bytes");
+    }
+    {
+        // A control byte outside a string is not JSON and is not repaired.
+        fi::CallJson json;
+        const std::string raw = std::string("{\"a\":\x01 \"b\"}");
+        failures += check(read_all(raw, json) && !json.repaired() && json.text() == raw,
+                          "CallJson escaped a control byte outside a string");
+    }
+    return failures;
+}
+
 int test_constrained_tool_envelope() {
     const std::vector<std::string> tools{
         tool_definition("weather", Json{{"city", Json{{"type", "string"}}},
@@ -2862,6 +2902,7 @@ int main() {
     failures += test_open_example_before_a_call();
     failures += test_tagged_syntaxes();
     failures += test_duplicate_parameter_keeps_last_value();
+    failures += test_call_json_escapes_control_bytes();
     failures += test_constrained_tool_envelope();
     failures += test_strict_tool_arguments();
     failures += test_strict_references_of_every_dialect();

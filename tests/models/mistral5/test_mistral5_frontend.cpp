@@ -732,6 +732,39 @@ void test_decoder() {
                "a call quoted without escapes: " + streamed);
     }
     {
+        // Raw control bytes inside string arguments are escaped: the call is read, not returned
+        // to content (an edit whose old_string carries a bare newline).
+        const std::string raw =
+            "[TOOL_CALLS]read_file[ARGS]{\"path\": \"line one\nline two\", \"end_line\": 3}";
+        std::string streamed;
+        const auto terminal = run(raw, streamed);
+        expect(streamed.empty() && terminal.tool_calls.size() == 1 &&
+                   terminal.tool_calls[0].name == "read_file" &&
+                   arguments_are(terminal.tool_calls[0],
+                                 {{"path", "line one\nline two"}, {"end_line", 3}}) &&
+                   terminal.diagnostics.structured_call_count == 1 &&
+                   terminal.diagnostics.recovered &&
+                   terminal.diagnostics.recovered_call_count == 1 &&
+                   terminal.diagnostics.fallback_reason ==
+                       ninfer::ToolCallParseFallbackReason::MalformedStructure,
+               "a raw newline inside a string is escaped: " + streamed);
+        // \r, \t, \b, \f and the other control bytes.
+        streamed.clear();
+        const std::string other =
+            std::string("[TOOL_CALLS]read_file[ARGS]{\"path\": \"a\r\tb\bc\fd\x01") + "e\"}";
+        const auto escaped = run(other, streamed);
+        expect(streamed.empty() && escaped.tool_calls.size() == 1 &&
+                   arguments_are(escaped.tool_calls[0],
+                                 {{"path", std::string("a\r\tb\bc\fd\x01") + "e"}}),
+               "control bytes inside a string are escaped: " + streamed);
+        // A control byte outside a string is not JSON; the call stays content.
+        streamed.clear();
+        const std::string outside = "[TOOL_CALLS]read_file[ARGS]{\"path\":\x01 \"a\"}";
+        const auto broken = run(outside, streamed);
+        expect(broken.tool_calls.empty() && streamed == outside,
+               "a control byte outside a string stays broken: " + streamed);
+    }
+    {
         // A forced call: the prompt holds `[TOOL_CALLS]get_weather[ARGS]`.
         std::string streamed;
         auto terminal = run(R"({"city": "Lima"}[TOOL_CALLS]f[ARGS]{})", streamed, "get_weather");
