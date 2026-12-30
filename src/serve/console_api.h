@@ -5,7 +5,7 @@
 // on a non-GPU host, and the HTTP layer feeds it a plain snapshot of engine
 // counters gathered from GenerationService's existing getters.
 
-#include "ninfer/types.h"
+#include "ninfer/request.h"
 #include "serve/serve_options.h"
 
 #include <nlohmann/json.hpp>
@@ -16,6 +16,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,9 @@ struct ConsoleEngineStats {
     std::string kv_cache;
     std::string speculative_backend;
     std::uint32_t speculative_draft_tokens = 0;
+    // Model-owned defaults are immutable for the life of a service. An unset optional means
+    // that no live service snapshot is available, rather than a model with zero sampling values.
+    std::optional<ModelSamplingDefaults> sampling_defaults;
 
     struct LaneStats {
         bool occupied                  = false;

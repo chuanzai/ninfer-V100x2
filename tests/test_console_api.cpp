@@ -32,6 +32,13 @@ int main() {
     engine.kv_cache               = "fp8-e4m3-row256";
     engine.speculative_backend    = "mtp";
     engine.speculative_draft_tokens = 2;
+    engine.sampling_defaults = ModelSamplingDefaults{};
+    engine.sampling_defaults->thinking = SamplingPreset{
+        .temperature = 1.0F, .top_k = 20, .top_p = 0.95F, .min_p = 0.01F};
+    engine.sampling_defaults->non_thinking = SamplingPreset{
+        .temperature = 0.7F, .top_k = 20, .top_p = 0.8F,
+        .presence_penalty = 1.5F};
+    options.sampling_overrides.top_p = 0.75F;
 
     ConsoleApi api("");
     const auto body = api.overview(options, engine);
@@ -46,6 +53,22 @@ int main() {
                       "console must expose the build id separately");
     failures += check(body.at("version").at("built") == "nvcc 12.8.93, 70",
                       "console must preserve the toolchain string");
+    failures += check(body.at("sampling").at("available") == true,
+                      "console must expose live model sampling defaults");
+    failures += check(body.at("sampling").at("thinking").at("temperature") == 1.0F &&
+                          body.at("sampling").at("thinking").at("top_p") == 0.75F,
+                      "console must combine model presets with server sampling overrides");
+    failures += check(body.at("sampling").at("non_thinking").at("presence_penalty") == 1.5F &&
+                          body.at("sampling").at("overridden") == true,
+                      "console must preserve mode-specific sampling and report overrides");
+
+    options.greedy = true;
+    const auto greedy_body = api.overview(options, engine);
+    failures += check(greedy_body.at("sampling").at("thinking").at("temperature") == 0.0F &&
+                          greedy_body.at("sampling").at("non_thinking").at("temperature") == 0.0F &&
+                          greedy_body.at("sampling").at("greedy") == true,
+                      "console must report forced greedy sampling in both modes");
+    options.greedy = false;
 
     // Without a live service snapshot, explicit ServeOptions still provide a useful fallback.
     ConsoleEngineStats fallback;
@@ -61,6 +84,8 @@ int main() {
                       "fallback must preserve non-MTP speculative backends");
     failures += check(fallback_body.at("engine").at("draft_tokens") == 7,
                       "fallback must preserve the configured draft window");
+    failures += check(fallback_body.at("sampling").at("available") == false,
+                      "fallback must not invent sampling defaults without a live service");
 
     if (failures == 0) { std::cout << "console api tests passed\n"; }
     return failures == 0 ? 0 : 1;

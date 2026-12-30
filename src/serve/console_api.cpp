@@ -2,6 +2,7 @@
 
 #include <httplib.h>
 #include "product/speculative_options.h"
+#include "runtime/contract/sampling.h"
 
 #include <algorithm>
 #include <array>
@@ -75,6 +76,21 @@ std::string json_string(const nlohmann::json& object, const char* key) {
 std::string build_id_from_version(const std::string& version) {
     const auto separator = version.rfind('+');
     return separator == std::string::npos ? std::string{} : version.substr(separator + 1);
+}
+
+template <typename Sampling>
+nlohmann::json sampling_json(const Sampling& sampling) {
+    return {{"temperature", sampling.temperature},
+            {"top_p", sampling.top_p},
+            {"top_k", sampling.top_k},
+            {"min_p", sampling.min_p},
+            {"presence_penalty", sampling.presence_penalty},
+            {"frequency_penalty", sampling.frequency_penalty}};
+}
+
+bool has_sampling_overrides(const SamplingOverrides& overrides) {
+    return overrides.temperature || overrides.top_k || overrides.top_p || overrides.min_p ||
+           overrides.presence_penalty || overrides.frequency_penalty || overrides.seed;
 }
 
 // PCIe throughput (KB/s per GPU) is already sampled by gpu-monitor.service on
@@ -719,6 +735,33 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
         {"draft_tokens", draft_tokens},
     };
 
+    // Resolve the same model presets and server overrides as a request with no sampling fields.
+    // Keep this collector non-throwing: an older/unavailable service simply omits the card data.
+    nlohmann::json sampling = {{"available", false}};
+    if (engine.sampling_defaults) {
+        try {
+            const auto& defaults = *engine.sampling_defaults;
+            const auto& overrides = options.sampling_overrides;
+            auto thinking = ninfer::runtime::resolve_sampling(
+                defaults, ninfer::SamplingMode::Thinking, overrides);
+            auto non_thinking = ninfer::runtime::resolve_sampling(
+                defaults, ninfer::SamplingMode::NonThinking, overrides);
+            if (options.greedy) {
+                thinking.temperature = 0.0F;
+                non_thinking.temperature = 0.0F;
+            }
+            sampling = {
+                {"available", true},
+                {"thinking", sampling_json(thinking)},
+                {"non_thinking", sampling_json(non_thinking)},
+                {"overridden", has_sampling_overrides(overrides)},
+                {"greedy", options.greedy},
+            };
+        } catch (...) {
+            sampling = {{"available", false}};
+        }
+    }
+
     nlohmann::json cache = {
         // Prefix reuse on this layer is a boolean Engine feature (checkpoint prefixes over
         // the request log); there is no token budget or disk archive option to report.
@@ -754,6 +797,7 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
         {"ts", now_seconds()}, {"upstream_ok", engine.attached}, {"base_url", ""},
         {"version", version},
         {"health", health}, {"residency", residency}, {"engine", engine_json},
+        {"sampling", std::move(sampling)},
         {"service", {{"flags", nlohmann::json::object()}}},
         {"machine", machine_json()}, {"history", history_json()},
         {"live", live}, {"lanes", std::move(lanes_json)},

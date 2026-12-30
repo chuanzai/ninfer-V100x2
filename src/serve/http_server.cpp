@@ -955,6 +955,7 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
         snapshot.speculative_backend =
             product::speculative_backend_name(engine_options.speculative.backend);
         snapshot.speculative_draft_tokens = engine_options.speculative.draft_tokens;
+        snapshot.sampling_defaults = service.sampling_defaults();
         if (snapshot.model_id.empty()) {
             snapshot.model_id = id;
         }

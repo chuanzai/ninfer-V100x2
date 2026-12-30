@@ -1000,6 +1000,25 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
     $("openaiEndpoint").textContent = base + "/v1";
     $("anthropicEndpoint").textContent = base;
     $("aboutModelName").textContent = modelName;
+
+    const sampling = ov.sampling || {};
+    const samplingPairs = (preset) => pairs({
+      "Temperature": preset?.temperature != null ? fmtNum(preset.temperature, 2) : "—",
+      "Top-p": preset?.top_p != null ? fmtNum(preset.top_p, 2) : "—",
+      "Top-k": preset?.top_k != null ? fmtNum(preset.top_k) : "—",
+      "Min-p": preset?.min_p != null ? fmtNum(preset.min_p, 3) : "—",
+      "Presence penalty": preset?.presence_penalty != null ? fmtNum(preset.presence_penalty, 2) : "—",
+      "Frequency penalty": preset?.frequency_penalty != null ? fmtNum(preset.frequency_penalty, 2) : "—",
+    });
+    $("aboutSamplingThinking").innerHTML = samplingPairs(sampling.thinking);
+    $("aboutSamplingNonThinking").innerHTML = samplingPairs(sampling.non_thinking);
+    $("aboutSamplingNote").textContent = !sampling.available
+      ? "暂无模型采样预设（服务端未提供）"
+      : sampling.greedy
+        ? "已启用强制贪心模式（Temperature = 0）；以下为未携带请求参数时的生效值。"
+        : sampling.overridden
+          ? "已应用服务启动参数；以下为未携带请求参数时的生效值。"
+          : "模型默认参数；以下为未携带请求参数时的生效值，请求可单独覆盖。";
   }
 
   // 引擎状态判定：顶栏 pill 与监控页状态卡共用同一套语义。
