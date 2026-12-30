@@ -1149,15 +1149,18 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
       $("kvWinText").textContent = `${kfmt(ramWin)} / 上限 ${kfmt(maxCtx)}`;
       $("kvWinBar").style.width = `${Math.min(100, ramWin / maxCtx * 100)}%`;
     }
-    // 前缀缓存预算：ninfer 用 host KV 预算缓存提示前缀，进度条显示累计复用占比。
+    // 前缀缓存：enabled 是权威开关；budget_tokens 仅在显式配置 host KV 预算时有值，
+    // 未配置（null）不代表未启用——ninfer 默认自动缓存，进度条显示累计复用占比。
     const cache = ov.conversation_cache || {};
     const budget = cache.budget_tokens || 0;
     const reusedPct = cache.prompt_tokens
       ? Math.min(100, (cache.reused_tokens || 0) / cache.prompt_tokens * 100) : 0;
     $("slotsLabel").textContent = "主机前缀缓存";
-    $("slotsText").textContent = budget
-      ? `${kfmt(budget)} tok · 复用 ${fmtNum(reusedPct, 1)}%`
-      : "未启用";
+    $("slotsText").textContent = cache.enabled === false
+      ? "未启用"
+      : budget
+        ? `${kfmt(budget)} tok · 复用 ${fmtNum(reusedPct, 1)}%`
+        : `自动 · 复用 ${fmtNum(reusedPct, 1)}%`;
     $("slotsBar").style.width = `${reusedPct}%`;
     const ram = m.ram || {};
     const ramPct = ram.total_bytes ? ram.used_bytes / ram.total_bytes * 100 : null;
