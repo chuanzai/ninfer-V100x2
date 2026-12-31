@@ -1241,14 +1241,23 @@ ${gpus.map((g) => `<tr><td>${esc(g.name || "GPU " + g.index)}</td><td class="n">
       let valueHtml, subText, barPct, barClass, barLeft, barRight, footLeft, footRight;
 
       if (prefilling) {
-        valueHtml = `<span class="is-prefill is-text">正在预填充提示词</span>`;
-        subText = promptTok ? `提示 ${kfmt(promptTok)} tok` : "提示词载入中";
-        barPct = maxCtx ? Math.min(100, promptTok / maxCtx * 100) : 0;
+        const done = promptTok ? Math.min(promptTok, ln.prefilled_tokens || 0) : 0;
+        const donePct = promptTok ? Math.min(100, done / promptTok * 100) : 0;
+        const donePctText = donePct >= 10 ? donePct.toFixed(0) : donePct.toFixed(1);
+        const pps = ln.prefill_tok_s;
+        valueHtml = pps != null
+          ? `<span class="is-prefill">${fmtNum(pps, 0)}<small>tok/s</small></span>`
+          : `<span class="is-prefill is-text">正在预填充提示词</span>`;
+        subText = promptTok
+          ? `已处理 ${kfmt(done)} / ${kfmt(promptTok)} tok（${donePctText}%）`
+          : "提示词载入中";
+        barPct = donePct;
         barClass = "is-prefill";
-        barLeft = "提示上下文规模";
-        barRight = maxCtx ? `${kfmt(promptTok)} / ${kfmt(maxCtx)}` : kfmt(promptTok);
-        footLeft = "预填充分片推进中，完成后进入解码";
-        footRight = ov.engine?.kv ? `KV ${esc(ov.engine.kv)}` : "";
+        barLeft = "预填充进度";
+        barRight = promptTok ? `${donePctText}%` : "—";
+        footLeft = pps != null ? "本路实时预填充速度" : "预填充分片推进中，完成后进入解码";
+        footRight = maxCtx && promptTok ? `上下文 ${kfmt(promptTok)} / ${kfmt(maxCtx)}`
+          : ov.engine?.kv ? `KV ${esc(ov.engine.kv)}` : "";
       } else if (occupied) {
         const ts = ln.tok_s;
         valueHtml = ts != null ? `${fmtNum(ts, 1)}<small>tok/s</small>` : `<span class="is-text">生成中</span>`;

@@ -62,6 +62,9 @@ struct RuntimeLaneStats {
     bool prefilling   = false; // that request is in prefill
     bool decode_ready = false; // that request is ready for a decode round
     std::uint32_t prompt_tokens    = 0;
+    // Prompt tokens processed so far (the reused prefix plus the chunks computed in this
+    // prefill). Advances chunk by chunk, so the console can show prefill progress and speed.
+    std::uint32_t prefilled_tokens = 0;
     std::uint32_t generated_tokens = 0; // committed decode tokens so far on this lane
     std::uint64_t request_id       = 0; // engine request id; 0 when the lane is idle
 };

@@ -1086,6 +1086,8 @@ private:
             lane_snapshot.prefilling       = lane_prefilling;
             lane_snapshot.decode_ready     = slots_[lane]->is_decode_ready();
             lane_snapshot.prompt_tokens    = slots_[lane]->prompt_summary.prompt_tokens;
+            lane_snapshot.prefilled_tokens = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                prompt_position(lane), slots_[lane]->prompt_summary.prompt_tokens));
             lane_snapshot.generated_tokens =
                 static_cast<std::uint32_t>(slots_[lane]->generated.size());
             lane_snapshot.request_id = slots_[lane]->id;

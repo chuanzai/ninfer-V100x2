@@ -654,13 +654,25 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
         if (has_engine_lanes && i < static_cast<int>(engine.lanes.size())) { el = engine.lanes[i]; }
         bool lane_rate_ok = false;
         double lane_rate  = 0.0;
+        bool lane_prefill_rate_ok = false;
+        double lane_prefill_rate  = 0.0;
         if (has_engine_lanes) {
             if (delta_ok && el.occupied && !el.prefilling && prev_lane_occ_[i] &&
                 !prev_lane_pref_[i] && el.generated_tokens >= prev_lane_gen_[i]) {
                 lane_rate_ok = true;
                 lane_rate    = static_cast<double>(el.generated_tokens - prev_lane_gen_[i]) / stats_dt;
             }
-            prev_lane_gen_[i]  = el.generated_tokens;
+            // Prefill progress advances chunk by chunk; only measure it while the same request
+            // holds the lane so a newly admitted prompt is never read as a negative delta.
+            if (delta_ok && el.occupied && el.prefilling && prev_lane_occ_[i] && prev_lane_pref_[i] &&
+                prev_lane_req_[i] == el.request_id && el.prefilled_tokens > prev_lane_prefilled_[i]) {
+                lane_prefill_rate_ok = true;
+                lane_prefill_rate =
+                    static_cast<double>(el.prefilled_tokens - prev_lane_prefilled_[i]) / stats_dt;
+            }
+            prev_lane_gen_[i]      = el.generated_tokens;
+            prev_lane_prefilled_[i] = el.prefilled_tokens;
+            prev_lane_req_[i]      = el.request_id;
             prev_lane_occ_[i]  = el.occupied;
             prev_lane_pref_[i] = el.prefilling;
         }
@@ -670,6 +682,8 @@ nlohmann::json ConsoleApi::overview(const ServeOptions& options,
             {"index", i + 1}, {"occupied", occupied}, {"state", lane_state},
             {"prefilling", el.prefilling}, {"decode_ready", el.decode_ready},
             {"prompt_tokens", occupied ? el.prompt_tokens : 0},
+            {"prefilled_tokens", occupied ? el.prefilled_tokens : 0},
+            {"prefill_tok_s", lane_prefill_rate_ok ? nlohmann::json(lane_prefill_rate) : nlohmann::json(nullptr)},
             {"generated_tokens", occupied ? el.generated_tokens : 0},
             {"context_tokens", occupied ? static_cast<std::uint64_t>(el.prompt_tokens) + el.generated_tokens : el.retained_tokens},
             {"retained_tokens", el.retained_tokens},

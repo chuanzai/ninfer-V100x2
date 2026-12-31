@@ -429,7 +429,7 @@ tr.is-live td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .lane-card__value { font-size: 30px; font-weight: 900; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .lane-card__value small { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 4px; }
 .lane-card__value.is-text { font-size: 22px; }
-.lane-card__value.is-prefill { color: var(--info); }
+.lane-card__value.is-prefill, .lane-card__value .is-prefill { color: var(--info); }
 .lane-card__value.is-idle { color: var(--muted); font-weight: 700; }
 .lane-card__sub { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
 .lane-card__bar-label { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }

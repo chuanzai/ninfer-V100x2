@@ -988,6 +988,7 @@ struct SequenceCore<Instance>::Impl {
                 lane_stats.prefilling       = !slot.request->decoding;
                 lane_stats.decode_ready     = slot.request->decoding;
                 lane_stats.prompt_tokens    = static_cast<std::uint32_t>(slot.request->prompt_tokens.size());
+                lane_stats.prefilled_tokens = slot.request->prefilled;
                 lane_stats.generated_tokens = static_cast<std::uint32_t>(slot.request->generated.size());
                 lane_stats.request_id       = slot.request->id;
             }

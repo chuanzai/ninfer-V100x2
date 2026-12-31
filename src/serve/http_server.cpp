@@ -974,6 +974,7 @@ ConsoleEngineStats HttpServer::console_engine_stats() const {
             lane.prefilling       = source.prefilling;
             lane.decode_ready     = source.decode_ready;
             lane.prompt_tokens    = source.prompt_tokens;
+            lane.prefilled_tokens = source.prefilled_tokens;
             lane.generated_tokens = source.generated_tokens;
             lane.request_id       = source.request_id;
             snapshot.lanes.push_back(lane);

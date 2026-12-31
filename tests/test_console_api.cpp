@@ -1,7 +1,9 @@
 #include "serve/console_api.h"
 
+#include <chrono>
 #include <iostream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -86,6 +88,40 @@ int main() {
                       "fallback must preserve the configured draft window");
     failures += check(fallback_body.at("sampling").at("available") == false,
                       "fallback must not invent sampling defaults without a live service");
+
+    // Per-lane prefill progress and speed: prefilled_tokens comes from the engine snapshot and
+    // its delta between polls gives the lane's live prefill tok/s.
+    ConsoleEngineStats prefill_engine;
+    prefill_engine.attached       = true;
+    prefill_engine.model_id       = "prefill-model";
+    prefill_engine.residency_state = "gpu";
+    ConsoleEngineStats::LaneStats lane;
+    lane.occupied         = true;
+    lane.prefilling       = true;
+    lane.prompt_tokens    = 1000;
+    lane.prefilled_tokens = 100;
+    lane.request_id       = 42;
+    prefill_engine.lanes.push_back(lane);
+    options.max_concurrency = 1;
+    const auto first_prefill = api.overview(options, prefill_engine);
+    failures += check(first_prefill.at("lanes").at(0).at("prefilled_tokens") == 100 &&
+                          first_prefill.at("lanes").at(0).at("prompt_tokens") == 1000,
+                      "console must expose prefill progress per lane");
+    lane.prefilled_tokens = 400;
+    prefill_engine.lanes[0].prefilled_tokens = 400;
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    const auto second_prefill = api.overview(options, prefill_engine);
+    const auto& lane_body = second_prefill.at("lanes").at(0);
+    failures += check(lane_body.at("prefill_tok_s").is_number() &&
+                          lane_body.at("prefill_tok_s").get<double>() > 0.0,
+                      "console must report a per-lane prefill speed from progress deltas");
+    // A different request on the same lane resets the delta instead of reporting a bogus speed.
+    prefill_engine.lanes[0].request_id       = 43;
+    prefill_engine.lanes[0].prefilled_tokens = 10;
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    const auto third_prefill = api.overview(options, prefill_engine);
+    failures += check(third_prefill.at("lanes").at(0).at("prefill_tok_s").is_null(),
+                      "console must not report a prefill speed across different requests");
 
     if (failures == 0) { std::cout << "console api tests passed\n"; }
     return failures == 0 ? 0 : 1;

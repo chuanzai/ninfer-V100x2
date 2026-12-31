@@ -51,6 +51,7 @@ struct ConsoleEngineStats {
         bool prefilling                = false;
         bool decode_ready              = false;
         std::uint32_t prompt_tokens    = 0;
+        std::uint32_t prefilled_tokens = 0;
         std::uint32_t generated_tokens = 0;
         std::uint32_t retained_tokens  = 0;
         std::uint64_t request_id       = 0; // executor request id (not HTTP request_id)
@@ -161,6 +162,8 @@ private:
     std::uint64_t stats_prefill_tokens_ = 0;
     bool stats_sample_valid_     = false;
     std::array<std::uint32_t, 16> prev_lane_gen_{};
+    std::array<std::uint32_t, 16> prev_lane_prefilled_{};
+    std::array<std::uint64_t, 16> prev_lane_req_{};
     std::array<bool, 16> prev_lane_occ_{};
     std::array<bool, 16> prev_lane_pref_{};
     std::deque<HostSample> history_;
