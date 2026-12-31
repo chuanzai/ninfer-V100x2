@@ -85,6 +85,7 @@ SequencePlanner::HostTierShape SequencePlanner::host_tier_shape() const {
         return {};
     }
     HostTierShape out;
+    out.cache_bytes = plan.context_cache.host_budget().value_or(0);
     const auto add = [&](const qwen3_5::PagedKVCacheLayout& cache) {
         if (cache.pages.spec.geometry.device_plane_order != PagedKVPlaneOrder::PageMajor) { return; }
         for (const DeviceKVPlaneLayout& plane : cache.pages.planes) {
@@ -774,6 +775,10 @@ void Program::set_branch_handoff(BranchHandoff observer) {
 
 SessionSnapshot Program::resident_branch(std::uint32_t lane, std::string_view binding) {
     return impl_->resident_branch(lane, binding);
+}
+
+std::uint32_t Program::hybrid_lane_slot(std::uint32_t lane) const noexcept {
+    return impl_->hybrid_lane_slots_[lane];
 }
 
 SlotState Program::hybrid_slot_state(std::uint32_t lane) const {

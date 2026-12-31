@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/contract/resources.h"
+#include "runtime/prefix_cache/branch_history.h"
 #include "runtime/prefix_cache/tap_planner.h"
 
 #include "models/qwen3_5/frontend/frontend.h"
@@ -123,6 +124,13 @@ struct PreparedContextCache {
     std::vector<PreparedCacheOpportunity> opportunities;
     // Controls replacement of a named SessionIndex entry, not anonymous source ownership.
     bool update_session_index = true;
+    runtime::prefix_cache::PrefixGrid grid;
+
+    [[nodiscard]] std::string_view live_session() const noexcept {
+        if (!update_session_index || retention != runtime::RetentionClass::LiveSession ||
+            !session_key) { return {}; }
+        return session_key->view();
+    }
 };
 
 struct PrepareStats {
@@ -170,6 +178,8 @@ struct PreparedPromptData {
     // hash per full 64-token block and, with media, one cumulative Vision key per block.
     std::vector<std::uint64_t> block_hashes;
     std::vector<std::uint64_t> block_extras;
+    // The adapter and all media, including items in a final partial block.
+    std::uint64_t trailing_extra = 0;
     std::vector<TokenId> token_ids;
     std::vector<std::uint8_t> token_types;
     std::vector<std::int32_t> positions;

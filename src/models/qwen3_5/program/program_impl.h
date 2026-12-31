@@ -344,6 +344,7 @@ struct CapturePressureCandidateImpl : ResourceCandidateState {};
 // Hybrid prefix cache admission decision (docs/maintainer/hybrid-prefix-cache-spec.md §6). The
 // base-plan facts the start path needs are copied so the quote outlives the Engine's base plan.
 struct HybridQuoteImpl {
+    std::uint64_t publication_order = 0;
     // A direct graft is the immutable starting state when there is no deeper cached match.
     std::optional<std::uint32_t> graft_slot;
     runtime::RequestPlanSummary summary;
@@ -375,6 +376,7 @@ struct HybridQuoteImpl {
 // frontier by one token, so even a page-aligned frontier waits for its last block's backend page.
 struct HybridPendingTap {
     std::uint32_t frontier = 0;
+    // Empty only for immediate publication from a lane with no staging image.
     StateImageHandle image;
     std::uint32_t slot = 0; // staging device snapshot slot
     bool boundary      = false;
@@ -385,6 +387,10 @@ struct HybridPendingTap {
 
 // Per-lane hybrid bookkeeping for the active sequence.
 struct HybridLaneState {
+    std::string session_key;
+    runtime::prefix_cache::SnapshotRef matched_tap;
+    std::uint32_t session_prompt_tokens = 0;
+    std::uint64_t publication_order = 0;
     bool save_retry = false;
     std::uint32_t graft_blocks = 0;
     bool active  = false;
@@ -939,6 +945,9 @@ public:
     [[nodiscard]] SessionSnapshot resident_branch(std::uint32_t lane, std::string_view binding);
     [[nodiscard]] SlotState hybrid_slot_state(std::uint32_t lane) const;
     [[nodiscard]] runtime::prefix_cache::Session import_branch(
+        const runtime::prefix_cache::BranchRecord& record,
+        const std::function<void(std::byte*, std::size_t)>& load);
+    [[nodiscard]] runtime::prefix_cache::Session load_branch(
         const runtime::prefix_cache::BranchRecord& record,
         const std::function<void(std::byte*, std::size_t)>& load);
     void back_session(std::span<const runtime::prefix_cache::NodeRef> path,
@@ -1517,6 +1526,9 @@ private:
         // slabs filled it. A Host restore in flight keeps the transaction in progress.
         bool staged          = false;
         bool snapshot_pinned = false;
+        // A pinned idle endpoint stays in the index through cancellation. Only
+        // successful activation takes its physical state into the active lane.
+        bool take_idle = false;
         bool state_restored  = false;
         bool terminal        = false;
         std::vector<runtime::prefix_cache::NodeRef> path;
@@ -1554,7 +1566,9 @@ private:
     std::unique_ptr<HybridPrefixCache> hybrid_;
     std::array<HybridLaneState, kMaximumConcurrency> hybrid_lanes_;
     BranchHandoff branch_handoff_;
-    std::array<runtime::prefix_cache::Session, kMaximumConcurrency> hybrid_sessions_;
+    std::vector<runtime::prefix_cache::Session> hybrid_sessions_;
+    std::vector<std::uint32_t> hybrid_sources_;
+    std::array<std::uint32_t, kMaximumConcurrency> hybrid_lane_slots_{};
     runtime::prefix_cache::CacheCostModel hybrid_cost_;
     double hybrid_coalesce_wait_seconds_ = 0.0;
     // The driver had no memory for a restore from the Host tier (HostCopyRefused): until then,
@@ -1620,7 +1634,8 @@ private:
                                     std::uint32_t prompt_tokens);
     // Publishes pending taps whose blocks are committed; a finishing lane hands its own last
     // pages to the remaining ones or drops them.
-    void hybrid_publish_pending(SequenceState& sequence, bool finishing);
+    runtime::prefix_cache::SnapshotRef hybrid_publish_pending(SequenceState& sequence,
+                                                               bool finishing);
     // Copies a tail bundle into cache-owned pages; absent when no Device page can be freed.
     [[nodiscard]] std::optional<std::uint32_t> hybrid_copy_tail(const HybridBlockPages& source,
                                                                 std::uint32_t columns);
@@ -1628,9 +1643,11 @@ private:
     // the lane resumed from is superseded once a deeper one exists. Then the lane's sequence is
     // released. Returns false when the lane could not be released strictly.
     [[nodiscard]] bool hybrid_finish_lane(SequenceState& sequence, RequestControl& request,
-                                          std::uint32_t lane, bool endpoint) noexcept;
+                                          std::uint32_t lane, bool endpoint,
+                                          AbortResult* aborted = nullptr) noexcept;
     // Drops the lane's index pins. Safe on any lane state.
-    void hybrid_release_lane(std::uint32_t lane) noexcept;
+    bool hybrid_trim_owners();
+    void hybrid_release_lane(std::uint32_t lane, AbortResult* aborted = nullptr) noexcept;
     // Supersedes the snapshot the sequence resumed from once it snapshots past it at
     // `frontier`, before the new snapshot takes a slot or slabs (spec §9.2, §9.3), and keeps the
     // hits it still counted for the snapshots the lane publishes next. `cause` is Resumed for a
@@ -1647,8 +1664,8 @@ private:
     void hybrid_hold_keep(SequenceState& sequence, const HybridPendingTap& hold);
     void hybrid_hold_drop(HybridLaneState& lane) noexcept;
 
-    // Stop-string hold of a catalog Program (models::stop_hold_slots): the state where a stop
-    // string's match began, in a hold image past the catalog's slots that the lane holds until it
+    // Separate stop-string hold (models::stop_hold_slots) for the catalog or a tree without
+    // spare snapshots. An image outside the cache holds the state at the match until the lane
     // ends. A turn that ends at that stop string returns to it before it is published, so its
     // endpoint is the state a turn that ended there leaves, and the next turn resumes from it like
     // from any endpoint.

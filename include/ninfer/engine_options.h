@@ -271,12 +271,14 @@ struct DiagnosticObserver {
 enum class ContextCacheMode : std::uint8_t {
     Legacy,
     Hybrid,
+    // Resolved by the Engine for families that keep whole state images.
+    Images,
 };
 
 // Hybrid-mode tuning. Every field is optional: Engine construction derives the unset ones from
 // max_concurrency, prefill_chunk and whether a Host tier exists (host_cache_budget_bytes, default
 // kDefaultHybridHostCacheBytes, 0 disables it), and Engine::options() reports the effective
-// values. Legacy-only fields of ContextCacheOptions are rejected in Hybrid mode.
+// values. Owner limits apply independently of the physical pool sizes.
 // Abandons the Host tier save of a stopping Engine (HybridPrefixCacheOptions::persistent_file)
 // from any thread, also while the Engine is being destroyed. Copies share one state: the product
 // keeps a copy from the options it passes, beyond the Engine's lifetime.
@@ -309,6 +311,10 @@ private:
 };
 
 struct HybridPrefixCacheOptions {
+    // Normalized limits from ContextCacheOptions. Physical address spaces
+    // cover live lanes and direct grafts only, independent of tree history.
+    std::optional<std::uint32_t> private_limit;
+    std::optional<std::uint32_t> shared_limit;
     // Per-session files require an endpoint even for a short reply.
     bool session_files = false;
     // Device StateImage slots holding inactive snapshots (and tap/endpoint staging). Total Device
@@ -365,24 +371,38 @@ struct SlotAutoSaveOptions {
 struct ContextCacheOptions {
     static constexpr std::uint32_t kDefaultLongAnchors = 4;
 
-    // Engine resolves every optional once at construction. With C=max_concurrency, the enabled
-    // defaults are H=min(C,8) (kDefaultCheckpointImages), R=8, Host KV=8 GiB, P=2C, S=max(C,7)
-    // and L=4; Engine::options() returns those effective values.
+    // Generation uses the prefix tree or the model family's image store.
+    // Select Legacy to reopen catalog slots and disk files. Scoring disables the cache.
     bool enabled = true;
-    ContextCacheMode mode = ContextCacheMode::Legacy;
+    ContextCacheMode mode = ContextCacheMode::Hybrid;
     HybridPrefixCacheOptions hybrid;
     // Extra Device checkpoint StateImage slots H. Total Device StateImage capacity is C + H.
+    // In Hybrid mode set this or hybrid.device_snapshot_slots, never both.
+    // With an explicit H below C, idle lanes can also retain completed turns.
     std::optional<std::uint32_t> device_state_slots;
-    // Legacy mode, Qwen3.5-core models: min(C,8) more Device StateImages, outside the catalog,
+    // Catalog or tree without spare snapshots on a Qwen3.5-core model. Up to min(C,8)
+    // extra device images outside the cache
     // keep the state at the token where a stop string's match began, so a turn that the stop
     // string ends rounds later resumes its next turn from there. Past eight requests the requests
     // share them, and one that finds none free resumes such a turn from its prompt. A startup
     // whose KV capacity does not fit beside them drops them, and Engine::options() reports it.
-    // The hybrid cache keeps that state in a snapshot slot.
+    // A tree with spare images uses a snapshot slot instead.
     bool stop_hold_images = true;
     // Host StateImages and Host KV bytes are independently configured pinned-memory capacities.
     std::uint32_t host_state_slots     = kDefaultHostStateSlots;
     std::size_t host_kv_capacity_bytes = kDefaultHostKvCapacityBytes;
+    // Separate limits select the existing pool of the chosen cache. A whole image combines
+    // state and KV, so only an explicit count limits the number of images in that pool.
+    struct HostLimits {
+        std::optional<std::uint32_t> images;
+        std::size_t kv_bytes = kDefaultHostKvCapacityBytes;
+        // Set by planning once the physical image size is known.
+        std::optional<std::size_t> pinned_bytes;
+    };
+    std::optional<HostLimits> host_limits;
+    [[nodiscard]] std::optional<std::size_t> host_budget() const noexcept {
+        return host_limits ? host_limits->pinned_bytes : host_cache_budget_bytes;
+    }
     // Single host RAM ceiling for the whole retention tier. In Hybrid mode it is the pinned Host
     // slab pool that KV blocks and state snapshots share (default kDefaultHybridHostCacheBytes, 0
     // disables the Host tier). In Legacy mode, when engaged it is authoritative:
@@ -409,7 +429,8 @@ struct ContextCacheOptions {
     bool stable_prefill = false;
     // Bounded private/shared logical catalogs and per-continuation long-anchor count. An engaged
     // host-cache budget fits the default count to the available state images.
-    // An explicit positive count is a minimum. Zero disables private anchors.
+    // A positive count is a minimum for the catalog. In the tree and image
+    // stores it caps extra private history points per prefill. Zero disables them.
     std::optional<std::uint32_t> max_private_continuations;
     std::optional<std::uint32_t> max_shared_prefixes;
     std::optional<std::uint32_t> max_long_anchors_per_continuation;
@@ -438,24 +459,30 @@ struct ContextCacheOptions {
     // default: when conversations share a prefix, one conversation's extension can evict the
     // prefix the others depend on.
     bool rolling_retention = false;
-    // A private checkpoint of a conversation whose next prompt diverges from it at the checkpoint's
+    // A newer completion compares the prompt with its previous named session target.
+    // The catalog compares on admission. A private checkpoint whose next prompt diverges at its
     // frontier keeps no retention value, so it is the first to go when the cache needs room. Off
     // by default: a client that switches back to an earlier branch of the conversation, or another
     // conversation that shares that prefix, could still have reused it.
     bool release_diverged_checkpoints = false;
-    // Admission searches for a reuse plan for up to 250 ms at every boundary, and a request whose
+    // The tree always compares every matching snapshot against replay. With this option the
+    // catalog searches for a reuse plan for up to 250 ms at every boundary, and a request whose
     // plan is worth more earns a longer base grant, instead of 50 ms at an idle boundary and 10 ms
     // while other requests run. Off by default: a new request can then pause running decode for
     // up to that long, where a missed large prefix costs its whole re-prefill.
     bool thorough_admission_search = false;
-    // Pressure ranks private conversations and shared prefixes in one least-recently-used order
+    // Rank eligible checkpoints by last hit or publication instead of demand. A device
+    // snapshot backed by the Host tier can give up its slot without losing the state.
+    // The catalog ranks private conversations and shared prefixes in one least-recently-used order
     // (latest hit or publication). A request that does not fit gives up the fewest oldest owners
     // that make it fit and spares any of them it does not need, instead of clearing every owner
     // it cannot reuse; kept owners, shared prefixes included, are demoted to Host where it has
     // room, and incremental search may fully evict only inside that sacrificed tail and only an
     // owner Host cannot take. Off by default: the economic search alone chooses what goes.
     bool recency_eviction = false;
-    // Pressure search charges evicting a private conversation its rank by rebuild cost among the
+    // The tree values saved time instead of saved time per byte. The image stores break
+    // ties by replay cost. Recency takes precedence. In the catalog, pressure search charges
+    // evicting a private conversation its rank by rebuild cost among the
     // request's victims (0 for the cheapest), so among otherwise equal plans the search keeps the
     // conversations most expensive to rebuild, demoted to Host, and evicts the cheapest. Off by
     // default: it reorders the bounded search, which can then settle on a different plan.
@@ -471,17 +498,13 @@ struct ContextCacheOptions {
     // Minimum token gap between automatic long anchors, doubling per anchor walking back from the
     // prompt end (gap k >= spacing * 2^k), so the grid is sparse near the end and still reaches
     // deep history. Zero anchors every one of the last L message boundaries.
-    std::uint32_t long_anchor_min_spacing_tokens = 1024;
-    // Endpoint anchors: a request that resumes a retained conversation at its endpoint and
-    // extends it keeps that endpoint as a private long anchor, taken from the resumed state
-    // before the new suffix is prefilled. Resuming moves the endpoint with the conversation, so a
-    // later request that diverges there -- another reply to the same answer, an edited last
-    // message -- would otherwise find no checkpoint between root and the new turn. Fires where
-    // the endpoint lies at least 1024 tokens above the conversation's deeper long anchors. Costs
-    // a StateImage per firing, a Host copy when the Device slots are full, within the long-anchor
-    // capacity; no prefill split. A request that diverges at any private long anchor branches off
-    // the conversation where the cache holds the branch beside it as it stands, and otherwise
-    // rewrites the conversation from the anchor, as a rewrite restore does from its checkpoint.
+    // When omitted the catalog uses 1024. The tree and image caches use
+    // their automatic history placement without extra message checkpoints.
+    std::optional<std::uint32_t> long_anchor_min_spacing_tokens;
+    // Keep an endpoint the next turn extends. The tree leaves the existing
+    // image in the normal eviction order if it saves 1024 tokens of replay
+    // and the next turn has room. Image stores can save the live state on
+    // Host. The catalog takes a long anchor from the resumed state.
     bool endpoint_anchors = true;
     // Progress anchors: every prompt offers a private long anchor at each multiple of this many
     // tokens strictly inside it, so a prompt with no message boundary (one very long user message)
@@ -491,7 +514,9 @@ struct ContextCacheOptions {
     // of token zero. They share the long-anchor capacity with every other long anchor; each costs
     // a StateImage and may split a prefill chunk. 0 disables; a nonzero value below
     // kMinimumProgressAnchorTokens is rejected.
-    std::uint32_t progress_anchor_tokens = 16384;
+    // When omitted, the catalog uses 16384. The other caches use only their
+    // automatic checkpoints unless a fixed interval is requested.
+    std::optional<std::uint32_t> progress_anchor_tokens;
 };
 
 struct ContextCostOptions {

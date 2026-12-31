@@ -115,7 +115,7 @@ struct Snapshot {
   Hybrid mode. Active admission still requires `M ≥ max(L, C)`.
 - **Device state pool**: `C` active slots plus `D = device_snapshot_slots` snapshot slots in the
   existing slot-indexed layout (`ssm_states [128,128,Hv,C+D]` per layer, and so on). Snapshot slots
-  are also the staging destination for taps (§7.4). Default `D = C + 2`, with or without a Host
+  are also the staging destination for taps (§7.4). Default `D = min(C, 8) + 2`, with or without a Host
   tier: one resident snapshot per live conversation, one staging slot, and one more for a shared
   prefix or another conversation. A Host tier smaller than the conversations it serves cannot
   stand in for the last one, since their images take the slabs their blocks need: in the replay of
@@ -130,6 +130,15 @@ struct Snapshot {
   (`runtime/engine/kv_capacity.cpp`, from the per-slot bytes on the target's capacity curve) keeps
   the largest `D ≥ 1` that fits, the plan is built again with it, and startup logs the change. A
   given `D` is kept; a capacity that does not fit beside it fails naming `--device-snapshot-slots`.
+- When you set `--device-state-slots` or `--device-snapshot-slots` below the lane count,
+  idle lanes can lend their images to the cache. The index reserves entries for these images
+  without allocating more states. With zero spare images, only idle lanes can retain a
+  checkpoint on the GPU. Admission pins the matching image until
+  activation commits. A cancellation before commit releases the pin. At commit the lane
+  can take ownership of the frozen image and resume in place. An unrelated request can
+  reclaim an unpinned idle image. For a tap, the cache can release a device image that has
+  a complete host copy. Without a staging image, a tap can copy the state to host memory
+  only at a committed frontier. The lane waits for the transfer before it writes again.
 - **HostSlabPool**: one pinned allocation of `host_cache_bytes`, divided into slabs. A slab holds
   one block bundle: the Main page packed with its Host page layout, then the backend page at the
   next 4 KiB boundary; `slab_bytes` is that record rounded up to 4 KiB. A snapshot image uses
@@ -222,8 +231,9 @@ compares: tens of microseconds.
 
 ### 6.2 Choice
 
-Candidates: root, the deepest valid snapshot `s*`, and the deepest valid snapshot whose image and
-path are fully device resident, `s_dev`. At most three. For each:
+Compare every feasible snapshot on the matching path with replay. Replay starts
+at the root or at a pinned graft. A graft excludes snapshots before its frontier.
+For each candidate, estimate the time to finish the prompt.
 
 ```text
 cost(s) = restore_seconds(s) + prefill_seconds(base=F_s, tokens=n-F_s)
@@ -236,8 +246,10 @@ them where `s` needs copies of its own, else up to the last one that copies a pa
 
 `prefill_seconds` is the existing calibrated machine model (`context_cost.cpp`: linear tokens
 plus `B·S + S(S+1)/2` attention pairs, keyed by `prefill_signature`). Pick the minimum. Ties
-favour fewer transferred bytes. This is O(1) and deterministic, and the cost model only ranks
-feasible choices.
+favour replay, then fewer transferred bytes. The index counts unpinned resident
+blocks as it visits the path. Each snapshot adds its own evictable tail.
+Ranking takes one pass over the matches and uses the same page counts for each
+pool. After a restore finishes, match and rank again with the current residency.
 
 ### 6.3 Capacity
 
@@ -250,8 +262,9 @@ need_state_slot = 1 active slot (a lane implies a free active slot)
 ```
 
 The request is admissible with `s` iff `need_pages(s) ≤ available_pages`, where evictable pages
-exclude pages pinned by this admission's own path. If not, try the next cheaper-to-materialise
-candidate: `s_dev`, then root.
+exclude pages pinned by this admission's own path. If replay does not fit, a
+snapshot can still fit by sharing pages with another lane. If no candidate fits,
+wait for resources.
 
 - Root infeasible because active entitlements hold the pages: `TemporarilyBlocked`.
 - Root infeasible even on an empty cache: `PermanentlyInfeasible`.
@@ -605,6 +618,10 @@ nothing the state has read).
   destination), through the pinned ingress that a terminal row's append uses, so the host waits
   for it. A row whose image is a pending fork keeps nothing. A round without drafts keeps its
   image only when the context already ends at the frontier (after a prompt).
+- With zero snapshot slots the tree can use the separate stop reserve below.
+  At Finish it copies the held state to the retiring lane and keeps the existing KV page
+  up to the matching position. It does not shorten a shared page or publish the hidden
+  text after that position. The reserve is limited to eight images, even with more lanes.
 - The checkpoint catalog keeps the same state in a Device StateImage of the lane's own, outside
   the catalog's slots (`models::stop_hold_slots`, one for each concurrent request;
   `ContextCacheOptions::stop_hold_images`, dropped at startup when the KV capacity does not fit

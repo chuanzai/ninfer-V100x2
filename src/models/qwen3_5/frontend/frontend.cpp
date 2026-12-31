@@ -956,7 +956,7 @@ prepare_context_cache(ContextCacheHints hints, std::size_t message_count,
         // A direct graft's positions are restored whole from its pinned slot, so nothing at or
         // below its end is worth capturing: the slot already is that prefix.
         if (frontier <= direct_graft_slots || !exact_vision_frontier(frontier, vision_items)) {
-            return;
+            return false;
         }
         const auto duplicate = std::find_if(
             out.opportunities.begin(), out.opportunities.end(), [&](const auto& existing) {
@@ -970,6 +970,7 @@ prepare_context_cache(ContextCacheHints hints, std::size_t message_count,
         } else if (kind == PromptCacheMarkerKind::SharedStablePrefix) {
             duplicate->evidence |= evidence;
         }
+        return true;
     };
 
     for (std::size_t index = 0; index < hints.markers.size(); ++index) {
@@ -1031,9 +1032,14 @@ prepare_context_cache(ContextCacheHints hints, std::size_t message_count,
         // share that prefix.
         std::uint32_t stride = kPrefixGridPageTokens;
         while (full_prompt_frontier / stride > kPrefixGridCandidates) { stride *= 2U; }
-        for (std::uint32_t frontier = stride; frontier <= full_prompt_frontier; frontier += stride) {
-            add_opportunity(PromptCacheMarkerKind::SharedStablePrefix,
-                            SharedCandidateEvidence::EngineObserved, frontier, engine_order++);
+        if (out.session_key) { out.grid.identify(out.session_key->view()); }
+        std::size_t count = 0;
+        for (std::uint32_t i = 1; i <= full_prompt_frontier / stride; ++i) {
+            const auto frontier = i * stride;
+            if (add_opportunity(PromptCacheMarkerKind::SharedStablePrefix,
+                                SharedCandidateEvidence::EngineObserved, frontier, engine_order++)) {
+                out.grid.points[count++] = frontier;
+            }
         }
     }
     // Automatic private long anchors: message boundaries are where history rewrites diverge, so a
@@ -1046,16 +1052,12 @@ prepare_context_cache(ContextCacheHints hints, std::size_t message_count,
     // candidate) keeps it and still occupies its grid position; the full prompt frontier is the
     // session endpoint's.
     std::uint32_t grid_positions = 0;
-    std::uint32_t grid_point     = full_prompt_frontier;
-    std::uint64_t spacing        = long_anchor_min_spacing;
+    runtime::prefix_cache::MessageGrid grid{full_prompt_frontier, long_anchor_min_spacing};
     for (std::size_t index = message_boundaries.size();
          index > 0 && grid_positions < message_anchor_limit; --index) {
         const std::optional<std::uint32_t> boundary = message_boundaries[index - 1];
-        if (!boundary || *boundary == 0 || *boundary >= full_prompt_frontier) { continue; }
-        if (static_cast<std::uint64_t>(grid_point - *boundary) < spacing) { continue; }
+        if (!boundary || !grid.take(*boundary)) { continue; }
         ++grid_positions;
-        grid_point = *boundary;
-        spacing = std::min<std::uint64_t>(spacing * 2U, std::numeric_limits<std::uint32_t>::max());
         if (std::any_of(out.opportunities.begin(), out.opportunities.end(),
                         [&](const auto& existing) { return existing.frontier == *boundary; })) {
             continue;
@@ -1934,7 +1936,7 @@ BranchedPrompt split_branches(std::vector<PreparedPrompt> prompts) {
     data.ngram_snapshot.reset();
     data.ngram_sources.clear();
     data.ngram_index.reset();
-    detail::prompt_block_keys(data, data.block_hashes, data.block_extras);
+    detail::prompt_block_keys(data);
     out.prefix = PreparedPrompt(std::make_unique<PreparedPromptData>(std::move(data)));
     return out;
 }
@@ -2188,7 +2190,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         fi::check_preparation_control(control, "ngram index");
         build_ngram_index(result);
     }
-    detail::prompt_block_keys(result, result.block_hashes, result.block_extras);
+    detail::prompt_block_keys(result);
     result.prepare.seconds = std::chrono::duration<double>(Clock::now() - start).count();
     return PreparedPrompt(std::move(prepared));
 }
@@ -2294,7 +2296,7 @@ PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids, bool all
         result.ngram_archive_sources.push_back({result.token_ids, NgramSourceKind::Text});
     }
     assign_text_positions(result);
-    detail::prompt_block_keys(result, result.block_hashes, result.block_extras);
+    detail::prompt_block_keys(result);
     result.identity.reusable                  = allow_prefix_identity;
     result.context_cache.retention            = runtime::RetentionClass::RecentPrivate;
     result.context_cache.update_session_index = false;
@@ -2353,7 +2355,7 @@ PreparedPrompt Frontend::append_read_tokens(PreparedPrompt prompt,
     data.token_ids.insert(data.token_ids.end(), tokens.begin(), tokens.end());
     data.token_types.resize(count, 0);
     data.positions = std::move(positions);
-    detail::prompt_block_keys(data, data.block_hashes, data.block_extras);
+    detail::prompt_block_keys(data);
     return prompt;
 }
 
@@ -2427,7 +2429,7 @@ PreparedPrompt Frontend::continue_prompt(const PreparedPrompt& prompt,
     } else if (source.ngram_index) {
         build_ngram_index(data);
     }
-    detail::prompt_block_keys(data, data.block_hashes, data.block_extras);
+    detail::prompt_block_keys(data);
     return PreparedPrompt(std::move(prepared));
 }
 

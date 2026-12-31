@@ -1898,8 +1898,18 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
         }
         const HybridHostLayout host =
             plan_hybrid_host_layout(impl->persistent.decoder.text_kv.pages.spec.geometry, backend,
-                                    impl->persistent.state_images.host.image_bytes);
-        (void)hybrid_host_slabs(host, impl->context_cache.host_cache_budget_bytes.value_or(0U));
+                                    impl->persistent.state_images.host);
+        auto& cache = impl->context_cache;
+        if (const auto& limits = cache.host_limits) {
+            const auto count = hybrid_host_slabs(host, limits->kv_bytes, limits->images);
+            if (!cache.hybrid.persistent_file.empty() &&
+                (!limits->images.value() || limits->kv_bytes < host.slab_bytes)) {
+                throw std::invalid_argument("a prefix cache file needs both Host state and KV");
+            }
+            cache.host_limits->pinned_bytes = count * host.slab_bytes;
+        } else {
+            (void)hybrid_host_slabs(host, cache.host_cache_budget_bytes.value_or(0U));
+        }
         impl->context_cache.host_state_slots       = 0;
         impl->context_cache.host_kv_capacity_bytes = 0;
     } else if (impl->context_cache.host_cache_budget_bytes) {
@@ -2423,7 +2433,8 @@ make_sequence_planner_impl(const execution::Parameters& parameters, DeviceContex
         const bool hybrid          = cache.mode == ContextCacheMode::Hybrid;
         const std::uint32_t slots  = *cache.device_state_slots;
         const std::uint32_t pinned = count_direct_grafts(options.grafts);
-        const std::uint32_t fewest = hybrid ? 1U : 0U;
+        const std::uint32_t fewest =
+            hybrid && cache.hybrid.fit_device_snapshot_slots ? 1U : 0U;
         if (slots < pinned + fewest) {
             throw std::logic_error("Qwen3.5 context cache options are not normalized");
         }
@@ -2431,11 +2442,16 @@ make_sequence_planner_impl(const execution::Parameters& parameters, DeviceContex
         curve.state_slots           = slots - pinned;
         curve.minimum_state_slots   = fewest;
         curve.state_slots_automatic = hybrid && cache.hybrid.fit_device_snapshot_slots;
-        curve.state_slot_option     = hybrid ? "--device-snapshot-slots" : "--device-state-slots";
+        curve.state_slot_option     = fewest ? "--device-snapshot-slots" : "--device-state-slots";
         if (curve.state_slots > fewest) {
             SequencePlanningInputs fewer           = inputs;
             fewer.context_cache.device_state_slots = slots - 1U;
-            if (hybrid) { fewer.context_cache.hybrid.device_snapshot_slots = slots - pinned - 1U; }
+            if (hybrid) {
+                fewer.context_cache.hybrid.device_snapshot_slots = slots - pinned - 1U;
+                // Measure one checkpoint image, without adding a separate stop hold
+                // when this synthetic plan crosses the zero-slot boundary.
+                fewer.context_cache.stop_hold_images = false;
+            }
             const auto smaller = build_sequence_candidate(fewer, minimum_pages);
             const auto& larger = *planner->minimum;
             if (smaller->device_reservation_bytes >= larger.device_reservation_bytes) {

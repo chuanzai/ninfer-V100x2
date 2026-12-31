@@ -144,9 +144,19 @@ request-local, and `--ngram-session-mib`), and `ngram_native_sessions`. Its `con
 records the resolved capacities and the `rolling_retention`, `release_diverged_checkpoints`,
 `thorough_admission_search`, `recency_eviction`, `value_aware_demote`, `kv_lease_growth`,
 `endpoint_anchors` and `long_anchor_min_spacing_tokens` settings, the
-cache `mode` (`legacy` or `hybrid`), the
+cache `mode` (`legacy` for the checkpoint catalog, `hybrid` for the prefix tree
+or `images` for the whole-image executors), the
 `host_cache_budget_bytes`, and with the hybrid prefix cache a `hybrid` object with the resolved
 snapshot slots, taps per request, tap ladder and minimum gap and whether the Host tier persists.
+In tree mode `max_private_continuations` reports the number of public session slots,
+which defaults to the lane count. Without an explicit limit the tree can retain other
+histories for prefix matching. A null `max_shared_prefixes` means that storage alone
+limits the shared checkpoints. Zero disables them.
+With separate host limits, `host_state_slots` reports the image count limit and
+`host_kv_capacity_bytes` reports the requested byte limit. A null count lets the
+whole-image store use all available pages. The tree includes state padding in its total.
+A null `max_long_anchors_per_continuation` lets the cache choose its history budget.
+A null `long_anchor_min_spacing_tokens` leaves message placement automatic.
 
 `request_done.engine_timing` separates FIFO `queue_wait_seconds`, blocking
 `device_wait_exposed_seconds`, and five mutually exclusive Host-active exposure phases under
@@ -210,7 +220,9 @@ With the hybrid prefix cache, `context_cache.hybrid` is present once the cache h
 block or holds a snapshot. `device_blocks` (Device-resident 64-token KV blocks), `evictable_blocks`
 (those Device eviction may drop now), `tree_blocks` (blocks on the Device or Host), `snapshots`,
 `host_capacity_bytes` and `host_used_bytes` are end-of-interval gauges; the rest are interval
-deltas. `snapshot_hits` counts admissions that resumed from a snapshot and `reused_tokens` the
+deltas. The host byte gauges include both state images and KV. In the occupancy
+fields, `host_kv_bytes` counts only blocks and tails. `host_state_slots` counts images.
+`snapshot_hits` counts admissions that resumed from a snapshot and `reused_tokens` the
 prompt tokens they reused. `blocks_inserted` counts new tree blocks, `blocks_reattached` blocks whose
 existing tree entry took a request's Device pages, and `blocks_duplicate` committed blocks the tree
 already held on the Device, whose pages were released. `taps_created` and `taps_skipped` count

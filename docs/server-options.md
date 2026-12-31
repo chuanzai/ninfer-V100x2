@@ -1159,7 +1159,7 @@ Disable compatible-prefix caching.
 
 **Default** default
 
-The hybrid prefix cache ([spec](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-prefix-cache-spec.html)), the default: content-addressed 64-token KV blocks shared across requests plus sparse state snapshots. It configures itself: `--kv-capacity` defaults to `auto` (free VRAM becomes Device block cache) and `--host-cache-mib` sizes the one pinned Host pool that blocks and snapshots share. Without this flag or `--use-original-prefix-caching`, an option only the checkpoint catalog serves selects the catalog instead: its capacities (`--device-state-slots`, `--host-state-slots`, `--host-kv-mib`, `--max-private-continuations`, `--max-shared-prefixes`, `--max-long-anchors-per-continuation`), its anchors and policies (`--long-anchor-spacing`, `--no-endpoint-anchors`, `--progress-anchor-tokens`, `--auto-prefix-grid`, `--derive-session-keys`, `--context-cache-policy`, `--release-diverged-checkpoints`, `--thorough-admission-search`, `--recency-eviction`, `--value-aware-demote`). Pipeline stages and `--tensor-parallel` use the same default as a single device. An explicit `--use-alt-prefix-caching` rejects catalog options. Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2, Mistral 5 Nano, Muse Glimmer and Qwen3.8-Flash-Next keep their own context caches, which the catalog options configure; they refuse this flag, the hybrid options below other than `--prefix-cache-file`, and `--graft` at startup. Requests that share a new prefix with one still prefilling wait for its snapshot instead of prefilling the prefix again, which uses concurrent prefill (on by default) to admit them meanwhile. On an RTX 3090 with Qwen3.8-27B (`rk4v4`, 131K context) the agentic replay of `bench/agentic_ab` (seed 42, half scale) ran with an average time to first token of 55.6 s instead of 97.9 s on the catalog, served 84 % of prompt tokens from the cache instead of 46 %, and finished in 43.6 instead of 60.2 minutes; its one history-edit turn took 389 s instead of 183 s, and decode ran 1.4 % slower.
+The hybrid prefix cache ([spec](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-prefix-cache-spec.html)), the default: content-addressed 64-token KV blocks shared across requests plus sparse state snapshots. It configures itself: `--kv-capacity` defaults to `auto` (free VRAM becomes Device block cache) and `--host-cache-mib` sizes the one pinned Host pool that blocks and snapshots share. Owner limits keep the selected cache. Pipeline stages and tensor parallelism use the same default as a single device. Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2, Mistral 5 Nano, Muse Glimmer and Qwen3.8-Flash-Next keep their own context caches, which the catalog options configure; they refuse this flag, the hybrid options below other than `--prefix-cache-file`, and `--graft` at startup. Requests that share a new prefix with one still prefilling wait for its snapshot instead of prefilling the prefix again, which uses concurrent prefill (on by default) to admit them meanwhile. On an RTX 3090 with Qwen3.8-27B (`rk4v4`, 131K context) the agentic replay of `bench/agentic_ab` (seed 42, half scale) ran with an average time to first token of 55.6 s instead of 97.9 s on the catalog, served 84 % of prompt tokens from the cache instead of 46 %, and finished in 43.6 instead of 60.2 minutes; its one history-edit turn took 389 s instead of 183 s, and decode ran 1.4 % slower.
 
 #### `--use-original-prefix-caching`
 
@@ -1195,27 +1195,47 @@ Hybrid: minimum tokens between ladder snapshots.
 
 `--prefix-cache-file PATH` · **Default** off: nothing is saved or restored
 
-Hybrid: at startup, restore the Host tier from `PATH` if the file exists; when the server stops ([Stop the server](https://iamwavecut.github.io/ninfer-all/docs/serving.html#stop-the-server)), save it there once running and queued requests are cancelled (every Host-backed snapshot and the block path it resumes through). A save cut short is abandoned and the previous file kept: one more Ctrl+C during the stop also deletes the unfinished `PATH.tmp`, while Windows ending a closed console's process about 5 s after the close leaves it until the next save, so stop large caches with Ctrl+C. `PATH` may be relative (resolved against the launch directory) or absolute, e.g. `--prefix-cache-file "e:\NInfer-Deploy-V3\file.cache"`. Its directory must exist, and the flag needs a Host tier (not `--host-cache-mib 0`). A file written for another artifact, KV format, speculative backend, RoPE scaling or `ninfer-serve` binary is ignored and replaced at shutdown. The startup log reports what was restored. Saving writes up to `--host-cache-mib` of data. Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2 and Qwen3.8-Flash-Next save and restore the images of their [context cache](https://iamwavecut.github.io/ninfer-all/docs/context-cache.html#context-cache-of-the-other-families) instead, also beside the checkpoint catalog's options (`--host-kv-mib`, `--disk-kv-path`, `--slot-save-path`); the other families refuse it beside them at startup.
+Hybrid: at startup, restore the Host tier from `PATH` if the file exists; when the server stops ([Stop the server](https://iamwavecut.github.io/ninfer-all/docs/serving.html#stop-the-server)), save it there once running and queued requests are cancelled (every Host-backed snapshot and the block path it resumes through). A save cut short is abandoned and the previous file kept: one more Ctrl+C during the stop also deletes the unfinished `PATH.tmp`, while Windows ending a closed console's process about 5 s after the close leaves it until the next save, so stop large caches with Ctrl+C. `PATH` may be relative (resolved against the launch directory) or absolute, e.g. `--prefix-cache-file "e:\NInfer-Deploy-V3\file.cache"`. Its directory must exist, and the flag needs a Host tier (not `--host-cache-mib 0`). A file written for another artifact, KV format, speculative backend, RoPE scaling or `ninfer-serve` binary is ignored and replaced at shutdown. The startup log reports what was restored. Saving writes up to `--host-cache-mib` of data. Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2 and Qwen3.8-Flash-Next save and restore the images of their [context cache](https://iamwavecut.github.io/ninfer-all/docs/context-cache.html#context-cache-of-the-other-families) instead, also with separate host limits, `--disk-kv-path` and `--slot-save-path`; the other families refuse it beside them at startup.
 
 ### Host cache and state slots
 
 #### `--device-state-slots`
 
-`--device-state-slots N` · **Default** `min(max-concurrency, 8)`
+`--device-state-slots N` · **Default** `min(max-concurrency, 8) + 2` for the tree before memory adjustment, `min(max-concurrency, 8)` for the catalog
 
-Extra Device checkpoint StateImages beyond the active-lane guarantee.
+Set the number of extra state images on the GPU. This option keeps the selected cache.
+Do not combine it with `--device-snapshot-slots`. Each active request still has one image.
+If you set a limit below the number of lanes, idle lanes can also keep completed turns.
+A matching request can take that state without a copy. Other requests can reclaim it.
+Without a spare GPU image, an intermediate checkpoint needs a transfer to host memory
+before the lane can continue. If both limits are zero, only the endpoints in idle lanes
+remain available. With zero extra GPU images,
+the tree uses the same separate reserve for stop strings as the catalog. This can take
+up to one more state image per lane, with a maximum of eight. Startup drops the reserve
+if necessary to fit the requested KV capacity. Without a hold, a turn that ends on a
+stop string can require replay from an earlier checkpoint.
 
 #### `--host-state-slots`
 
 `--host-state-slots N` · **Default** `8`
 
-Pinned Host StateImage capacity.
+Limit the number of checkpoints in pinned host memory. This option keeps the selected cache.
+In the tree, each state uses a whole number of slabs. The separate KV limit covers blocks and
+partial pages. When host state slots fill, the tree can defer a state transfer
+until the device needs the slot. The request then waits for that transfer.
+With the whole-image executors, the byte limit covers each complete image.
+An explicit count also limits the number of resident images, including images that share pages.
+Omit the count to let those executors use the byte limit alone. Zero keeps states on the device.
 
 #### `--host-kv-mib`
 
 `--host-kv-mib N` · **Default** `8192`
 
-Shared pinned Host Main/Backend KV byte capacity in MiB.
+Limit pinned host KV in MiB. In the tree each slab holds a full block across the main and
+draft pools. The tree rounds the KV limit down to whole slabs. With a zero limit it can still
+store states in host memory while their blocks and tails stay on the device. A tree prefix
+cache file needs room for both kinds of data. If either capacity is zero, slot and disk imports
+use the device directly. With whole images, zero disables the host image store.
 
 #### `--host-cache-mib`
 
@@ -1257,19 +1277,38 @@ Every family but Qwen3.5's core: later host images of a conversation share the p
 
 #### `--max-private-continuations`
 
-`--max-private-continuations N` · **Default** `2 * max-concurrency`
+`--max-private-continuations N` · **Default** limited by storage in the tree, `2 * max-concurrency` in the catalog
 
-Private continuation descriptor capacity.
+Limit the number of active and retained private histories. The limit must cover every
+active lane. With a limit, the tree publishes this many session slots. One conversation
+can keep intermediate checkpoints without using a slot for each checkpoint. Two active
+requests that resume the same prefix each count once. The limit does not reserve GPU
+images or KV pages. Memory pressure can still remove a session before the limit applies.
 
 #### `--max-shared-prefixes`
 
-`--max-shared-prefixes N` · **Default** `max(max-concurrency, 7)`
+`--max-shared-prefixes N` · **Default** limited by storage in the tree, `max(max-concurrency, 7)` in the catalog
 
-Engine-wide shared stable-prefix descriptor capacity.
+Limit retained shared boundaries, including client breakpoints and the common part
+of concurrent prompts. Zero disables these checkpoints. Requests can still share full
+KV pages. Direct grafts have separate storage. These two limits apply to the Qwen3.5
+core. Whole-image executors use their own image pools.
 
 #### `--max-long-anchors-per-continuation`
 
-`--max-long-anchors-per-continuation N` · **Default** `4`
+`--max-long-anchors-per-continuation N` · **Default** automatic
+
+Limit the extra private history checkpoints that a prompt can add. Message
+boundaries, progress checkpoints and automatic chunk checkpoints share this
+budget. The tree also applies its total tap budget. Image caches can reserve
+one place for the last message across a change in the resume position.
+An explicit marker, a shared branch and the normal prompt and reply checkpoints
+have separate limits. The option keeps the selected cache.
+
+Zero disables private history and optional retention of the previous endpoint.
+A positive limit still lets the tree retain an existing endpoint in place.
+An omitted limit lets the cache choose how many positions fit. With explicit
+message spacing the default search covers up to four boundaries.
 
 The checkpoint catalog saves message boundaries and points where a request diverges from a retained conversation.
 For a match with an active request, the catalog predicts a checkpoint at a full prefill step.
@@ -1284,31 +1323,86 @@ Automatic checkpoints do not change the cache mode.
 
 **Default** off
 
-Offer shared-prefix candidates on a token grid, so callers whose prompts start alike share a prefix without a client hint; a grid point is published once two callers ask for it. Selects the checkpoint catalog; not with `--no-prefix-reuse`.
+Look for a common prefix when the requests have no common message boundary.
+The server proposes up to eight positions at multiples of 256 tokens. It doubles
+the spacing until the proposals fit. This option keeps the selected cache and
+requires prefix reuse.
+
+The default cache compares proposals from the last 32 eligible admissions. Two
+requests must agree at the same position. Requests with the same session key
+count as one caller. Each anonymous request counts separately. An observed
+branch takes priority. The cache can skip a checkpoint when it costs more than
+replaying the prefix. A proposal holds no KV or state. The checkpoint catalog
+uses its own window of recent demand.
 
 #### `--derive-session-keys`
 
 **Default** off
 
-A request that names no session -- Chat Completions and Messages carry none -- gets a key derived from its instruction messages and first user message, which stay fixed for the conversation's life. The conversation then keeps a session lineage and live-session retention for its checkpoints, as a Responses conversation does. A client compaction rewrites the first user message and starts a new key.
+For a request without a session key, derive one from the instructions and the first user
+message. If the first user message has no text, the request
+gets no derived key. A change to those inputs starts a new session.
+
+This option keeps the selected cache. The default cache gives the latest retained
+checkpoint of a live session more weight during eviction. A key never permits reuse
+of different tokens, media or model state. See [session retention](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-eviction.html#83-frontend-and-protocol-mapping).
+The option requires prefix reuse.
 
 #### `--no-endpoint-anchors`
 
 **Default** kept
 
-Do not keep endpoint anchors. By default a request that resumes a retained conversation at its endpoint and extends it keeps that endpoint as a private long anchor, taken from the resumed state before the new turn is prefilled (no prefill split), so a later request that diverges right there -- another reply to the same answer, an edited last message -- resumes from it instead of re-prefilling the conversation from root. Such a request keeps the conversation where the cache holds the branch beside it, and otherwise rewrites the conversation from the anchor, as a regenerated reply does from its turn checkpoint. On an RTX 4090 with Qwen3.8-27B (IQ3_S) and the default cache, the first token of such a branch of a 30.7K-token conversation came after 108-110 ms instead of 9.4-9.5 s; the continued turn that takes the anchor paid 7-8 ms more (110-111 ms instead of 102-104 ms), a Host copy of the 147 MiB state because both Device slots were taken. It fires where the endpoint lies at least 1024 tokens above the conversation's deeper long anchors, costs a StateImage per firing and uses the long-anchor capacity. Setting it selects the checkpoint catalog.
+Skip optional retention of the endpoint that the next request extends.
+This option keeps the selected cache. A shared branch, a prompt checkpoint
+or a live session can still keep the same state.
+
+By default the tree keeps the existing endpoint in the normal eviction order
+if it saves at least 1024 tokens over the previous retained checkpoint and a
+device slot is free or a host copy is ready. This needs no extra image or
+prefill split. An edit that returns to the endpoint can reuse it while it
+remains in the cache. If a slot save requires a new endpoint less than
+64 tokens past the resumed checkpoint, the previous checkpoint also
+stays eligible for reuse and eviction.
+
+Image caches can save an extended live endpoint in host memory. The checkpoint
+catalog takes a private long anchor before the new turn starts when it saves
+at least 1024 tokens over the older long anchors. Each such anchor needs a
+state image. On an RTX 4090 with Qwen3.8-27B IQ3_S, a branch of a 30.7K-token
+conversation on the catalog took 108 to 110 ms to first token with the anchor
+and 9.4 to 9.5 s without it. The continued turn took 7 to 8 ms more to copy
+147 MiB to host memory because both device slots were in use.
 
 #### `--progress-anchor-tokens`
 
-`--progress-anchor-tokens N` · **Default** `16384`
+`--progress-anchor-tokens N` · **Default** `0` for the tree and image caches, `16384` for the checkpoint catalog
 
-Every prompt offers a private long anchor at each multiple of `N` tokens strictly inside it, so a prompt with no message boundary (one very long user message) holds checkpoints while it prefills. A client that times out or disconnects part way through such a prefill and retries resumes where the cancelled prefill stopped when its live state can be kept, and otherwise (under MTP until the last chunk) from the deepest anchor, instead of token zero. The anchors share `--max-long-anchors-per-continuation` with every other long anchor; each costs a StateImage and may split a prefill chunk. `0` disables; a nonzero value must be at least `256`. Setting it selects the checkpoint catalog; the hybrid prefix cache's ladder snapshots cover the same case.
+Offer a checkpoint at each multiple of `N` tokens inside the prompt. After a
+disconnect, a retry can resume from a checkpoint that the cache still holds.
+This option keeps the selected cache. Set `N` to at least 256. Set it to zero
+to disable the fixed interval. Automatic checkpoints remain available.
+
+A checkpoint can split a prefill chunk and needs storage for its state.
+The tree uses the remaining tap budget after client and structural boundaries.
+It considers earlier positions first so an interrupted request can leave a
+usable checkpoint. Image caches reserve space for the endpoint and check the
+cost of each extra image. A fixed prefill schedule accepts only complete chunks.
+The checkpoint catalog shares its limit with the other long anchors.
 
 #### `--long-anchor-spacing`
 
-`--long-anchor-spacing N` · **Default** `1024`
+`--long-anchor-spacing N` · **Default** automatic placement, `1024` in the checkpoint catalog
 
-The minimum token gap between automatic anchors, doubling per anchor walking back from the prompt end (anchor k sits at least `N * 2^k` tokens below the previous grid point), so short tool-loop turns do not each cost an anchor and deep history stays covered; `0` anchors every one of the last boundaries.
+Offer checkpoints at message boundaries. Start at the end of the prompt.
+After each selected boundary, double the minimum gap to the next one.
+For example, `1024` gives gaps of at least 1024, 2048 and 4096 tokens.
+Use `0` to consider each recent message. This option keeps the selected cache.
+
+The tree considers these boundaries after explicit and structural hints.
+They use the request's tap budget and can split prefill. Image caches use the
+message grid instead of the automatic last-message checkpoint when a boundary fits. Otherwise they keep automatic chunk
+checkpoints. They can also keep progress
+checkpoints. They reserve space for the endpoint and check the cost of each
+image. Existing checkpoints, media and fixed chunk schedules can limit placement.
 
 #### `--max-cache-markers-per-request`
 
@@ -1370,7 +1464,13 @@ Read restores through Microsoft DirectStorage; Windows builds with `-DNINFER_DIR
 
 `--context-cache-policy default|rolling` · **Default** `default`
 
-`rolling`: within one cache session (a Responses `prompt_cache_key`), a capture that extends a resident checkpoint the request matched exactly inherits that resident's demand, so a conversation whose prompt only grows keeps rolling its frontier forward; with conversations sharing a prefix, one conversation's extension can evict the prefix the others use.
+Use `rolling` for one conversation whose prompt grows with each turn. The selected
+cache gives a longer checkpoint the demand of the matching prefix. This can keep
+the next turn in memory when only one checkpoint fits. It can also evict a prefix
+that other conversations need. Use `default` for a mix of conversations.
+
+This option keeps the selected cache. To read a checkpoint catalog file, also
+set `--use-original-prefix-caching`.
 
 #### `--concurrent-prefill`
 
@@ -1388,25 +1488,57 @@ Admission reserves the prompt plus a 4096-token output window (or `--prefill-chu
 
 **Default** off
 
-Pressure ranks private conversations and shared prefixes in one least-recently-used order (latest hit or publication): a request that does not fit gives up the fewest oldest owners that make it fit and spares those it does not need, instead of clearing every owner it cannot reuse; kept owners, shared prefixes included, are demoted to Host where it has room, and the search may fully evict only inside that tail and only an owner Host cannot take. A private checkpoint that finds the state pools full reclaims the idle conversation that is oldest in this order, not the oldest publication.
+Keep the selected cache. When space runs out, release the eligible entries
+with the oldest hit or publication first. A recent hit takes precedence over
+past hit counts, session names and the demand inherited with `rolling`.
+
+The hybrid cache reclaims obsolete snapshots first. For a device snapshot slot,
+it then prefers to release a copy that also exists in host memory. The other
+generation engines rank their idle sequences and stored images by last use.
+A live request keeps the state and pages that it needs.
+
+With `--use-original-prefix-caching`, the catalog ranks private conversations
+and shared prefixes together. It moves entries to host memory where possible
+and discards only the oldest entries needed to make room.
 
 #### `--value-aware-demote`
 
 **Default** off
 
-Pressure search charges evicting a private conversation its rank by rebuild cost among the request's victims, so among otherwise equal plans it keeps the conversations most expensive to rebuild, demoted to Host, and evicts the cheapest; it only reorders a bounded search, which can then settle on a different plan.
+Keep the selected cache. Under pressure, prefer checkpoints that save more replay time.
+The tree uses the estimated time saved instead of time saved per byte. It gives up a
+redundant device copy before the last copy of a retained checkpoint. The image caches
+compare replay costs when demand ties. A large checkpoint can displace several small ones.
+`--recency-eviction` takes precedence in these caches.
+
+The checkpoint catalog ranks private conversations by rebuild cost when it searches
+for a placement. It can choose a different plan within the search budget.
 
 #### `--thorough-admission-search`
 
 **Default** off
 
-A new request's admission searches up to 250 ms for its reuse plan at every boundary, even while other requests decode (otherwise 50 ms idle, 10 ms busy), and a request whose plan saves more earns a longer base grant; every eligible option with an uncertain forecast gets its own short discovery grant (otherwise one per search), an option already generated for a candidate is always assessed, and the gain a search may spend against is the request's own re-prefill rather than a share of it per runnable request; a running decode can then pause up to that long when a request arrives.
+Keep the selected cache. The prefix tree always compares all matching snapshots
+that fit in memory with replay from the start or from the pinned graft. It uses
+the predicted transfer and prefill times. The image caches also search their
+matching entries directly.
+
+With the checkpoint catalog, increase the search limit to 250 ms at each
+admission boundary. The usual limit is 50 ms when idle and 10 ms during decode.
+Each uncertain option gets time to improve its estimate. The search evaluates
+plans it already generated and can spend more time on expensive prompts.
+This can delay a running decode by up to 250 ms.
 
 #### `--release-diverged-checkpoints`
 
 **Default** off
 
-A private checkpoint of one cache session whose next request diverges from it at the checkpoint's frontier keeps no retention value, so it is the first to go when the cache needs room; a checkpoint that merely cannot serve the request, another session's or a shared prefix, keeps its value. A client that switches back to an earlier branch of the conversation loses that branch's cache.
+Keep the selected cache. When a named session edits its prompt, give its previous private
+checkpoint the lowest retention priority. The tree and image caches compare the new prompt
+at that checkpoint when the turn completes. A shorter prompt, a late result or another
+session cannot release it. An exact hit before eviction restores its priority.
+The catalog checks private checkpoints during admission. Returning to an older branch
+after eviction can require a longer prefill.
 
 ### Reasoning and adapters
 
@@ -1612,7 +1744,7 @@ without thinking (a raw completion prompt included), or one whose reasoning neve
 original sampler. The JSONL
 `request_done` record reports `post_thinking_sampling` when the switch happened.
 
-For `C=--max-concurrency` and `H=--device-state-slots`, total Device StateImage capacity is `C+H`:
+For the catalog, `C=--max-concurrency` and `H=--device-state-slots` give `C+H` state images.
 `C` slots guarantee active requests and `H` is a global checkpoint pool. A running request keeps
 its own checkpoints (its prompt's rewrite checkpoint, its long anchors) until it finishes, so a
 capture that would leave fewer free images than free request lanes goes to Host State, or without

@@ -427,7 +427,7 @@ namespace pc = runtime::prefix_cache;
 constexpr char kBranchMagic[] = "NINFBRS1";
 
 void ProgramImpl::require_branch_files(std::uint32_t lane) const {
-    if (!hybrid_ || lane >= max_concurrency) {
+    if (!hybrid_ || lane >= hybrid_sessions_.size()) {
         throw std::invalid_argument("branch files require a valid slot");
     }
     if (is_masked_draft_backend(speculative_backend)) {
@@ -555,10 +555,43 @@ SessionSnapshot ProgramImpl::resident_branch(std::uint32_t lane, std::string_vie
 pc::Session ProgramImpl::import_branch(
     const pc::BranchRecord& record,
     const std::function<void(std::byte*, std::size_t)>& load) {
+    auto& index = hybrid_->index();
+    if (!index.config().private_limit && !index.config().shared_limit) {
+        return load_branch(record, load);
+    }
+    pc::Session session;
+    try {
+        session = load_branch(record, load);
+    } catch (...) {
+        hybrid_trim_owners();
+        throw;
+    }
+    // Both slot and disk imports use this path. Protect the requested
+    // endpoint while trimming optional history to the receiving limits.
+    const auto endpoint = session.endpoint();
+    index.pin_snapshot(endpoint);
+    bool fits;
+    try {
+        fits = hybrid_trim_owners();
+    } catch (...) {
+        index.unpin_snapshot(endpoint);
+        throw;
+    }
+    index.unpin_snapshot(endpoint);
+    if (!fits) {
+        hybrid_trim_owners();
+        throw RequestError(RequestErrorKind::Overloaded, "session exceeds cache owner limits");
+    }
+    return session;
+}
+
+pc::Session ProgramImpl::load_branch(
+    const pc::BranchRecord& record,
+    const std::function<void(std::byte*, std::size_t)>& load) {
     auto& cache = *hybrid_;
     auto& index = cache.index();
     const auto& layout = cache.host_layout();
-    if (cache.host_tier()) {
+    if (cache.host_import()) {
         return record.adopt(index, layout.image_slabs,
             [&](const auto& path, const auto& refs) { back_session(path, refs); },
             [&](std::uint32_t slab, std::size_t offset) { load(cache.slab(slab), offset); });
@@ -571,7 +604,12 @@ pc::Session ProgramImpl::import_branch(
         };
         const auto blocks = static_cast<std::uint32_t>(record.extras.size() - path.size());
         const auto needed = blocks + tails;
-        if (record.points.size() > context_cache.hybrid.device_snapshot_slots.value_or(0) ||
+        // The matched path already holds its own resources. In a split pool,
+        // keep the newest missing images on the device and older ones on the
+        // host. The accompanying KV pages all stay on the device.
+        auto device_count = std::min(missing, index.config().device_snapshot_slots);
+        const auto host_limit = index.config().host_image_limit.value_or(0);
+        if (missing - device_count > host_limit ||
             needed > text_kv_pages->physical_pool().capacity_pages() ||
             (backend_kv_pages && needed > backend_kv_pages->physical_pool().capacity_pages())) {
             throw refuse();
@@ -588,13 +626,26 @@ pc::Session ProgramImpl::import_branch(
             }
         } reserved{index, path, {}};
         index.acquire_path(path);
-        reserved.slots.reserve(missing);
-        while (reserved.slots.size() < missing) {
-            const auto slot = index.acquire_device_slot();
-            if (!slot) { throw refuse(); }
+        if (index.config().device_snapshot_slots > *context_cache.hybrid.device_snapshot_slots) {
+            cache.drain();
+            const auto free_images = [&] {
+                return state_store->device_capacity() - state_store->device_occupied();
+            };
+            while (free_images() < device_count &&
+                   cache.reclaim_idle_image(compute_streams, device.transfer_stream)) {}
+            // Active lanes and pinned matches can leave fewer than C images.
+            device_count = std::min(device_count, free_images());
+        }
+        reserved.slots.reserve(device_count);
+        while (reserved.slots.size() < device_count) {
+            const auto slot = hybrid_->acquire_slot(compute_streams, device.transfer_stream,
+                                                    std::numeric_limits<double>::infinity());
+            if (!slot) { break; }
             reserved.slots.push_back(*slot);
         }
-        if (!hybrid_make_room(needed, needed, true)) { throw refuse(); }
+        auto host_count = missing - static_cast<std::uint32_t>(reserved.slots.size());
+        if (host_count > host_limit || !hybrid_make_room(needed, needed, true) ||
+            (host_count && !index.reserve_import(0, host_count, 0))) { throw refuse(); }
         const RankStreams streams = compute_streams;
         std::vector<std::byte> stage;
         const auto read_page = [&](std::size_t offset, std::uint32_t columns) {
@@ -644,6 +695,30 @@ pc::Session ProgramImpl::import_branch(
             const auto tail = point.frontier % pc::kBlockTokens;
             if (refs[i].valid()) {
                 cursor += layout.image_slabs + (tail != 0);
+                continue;
+            }
+            if (host_count) {
+                std::optional<std::uint32_t> page;
+                if (tail) { page = read_page(cursor + layout.image_slabs, tail); }
+                const auto ref = index.restore_host_snapshot(
+                    full ? path[full - 1] : pc::NodeRef{}, point.frontier,
+                    ids.subspan(full * pc::kBlockTokens, tail), point.kind, point.hits,
+                    point.branch_point, point.periodic, page);
+                if (!ref) {
+                    if (page) { cache.release_device_block(*page); }
+                    throw refuse();
+                }
+                try {
+                    for (auto slab : index.snapshot(*ref).host_slabs) {
+                        load(cache.slab(slab), cursor++);
+                    }
+                } catch (...) {
+                    index.erase_snapshot(*ref);
+                    throw;
+                }
+                cursor += tail != 0;
+                refs[i] = *ref;
+                --host_count;
                 continue;
             }
             stage.resize(layout.slab_bytes * layout.image_slabs);

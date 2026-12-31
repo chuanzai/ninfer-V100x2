@@ -223,6 +223,7 @@ struct SequenceCore<Instance>::Request {
     // CacheRetentionHint::Disposable: no request continues where this one ends (a decision read),
     // so the store keeps no image of its end.
     bool disposable = false;
+    std::string session_key;
     bool saw_tool_call = false;
     // Engine::submit_branches: the prompt is the branches' shared prefix, and once it is in, each
     // branch runs from the snapshot at its end and its first token is read. branch_fed counts the
@@ -324,6 +325,7 @@ struct SequenceCore<Instance>::Impl {
         // (the rewrite checkpoint's response replay).
         PrefixReusePath anchor_path = PrefixReusePath::PrivateTurnClosure;
         std::uint64_t last_used = 0;
+        prefix_cache::SessionTarget session;
         bool disposable         = false; // its last request's
     };
 
@@ -1078,6 +1080,7 @@ struct SequenceCore<Instance>::Impl {
 
     // A sequence that goes back to its first `n` tokens keeps the image spans that begin there.
     static void shorten(Slot& slot, std::size_t n) {
+        slot.session.reset();
         slot.fed.resize(n);
         std::erase_if(slot.media, [n](const MediaMark& mark) { return mark.begin >= n; });
     }
@@ -1093,9 +1096,10 @@ struct SequenceCore<Instance>::Impl {
     }
 
     // The stored image that serves the most of the prompt, and how much.
-    [[nodiscard]] std::pair<std::size_t, std::uint32_t> find_stored(const Request& prompt) const {
+    [[nodiscard]] std::pair<std::size_t, std::uint32_t>
+    find_stored(const Request& prompt, std::uint64_t publisher = 0) const {
         return store.best(prompt.prompt_tokens, prompt.media, prompt.branches != nullptr,
-                          [&](const auto& image) { return same_identity(image, prompt); });
+                          [&](const auto& image) { return same_identity(image, prompt); }, publisher);
     }
 
     // The message checkpoint at a prompt step's end when the steps copy or read the experts
@@ -1252,7 +1256,9 @@ struct SequenceCore<Instance>::Impl {
             [&](std::span<std::byte* const> pages, std::size_t page_bytes, std::size_t first) {
                 return executor.save_image(s, at, pages, page_bytes, first);
             },
-            ImageAdmission::BestEffort, state_identity(s, at));
+            ImageAdmission::BestEffort, state_identity(s, at),
+            tokens.size() == slots[s].fed.size() ? slots[s].session : nullptr,
+            slots[s].request ? slots[s].request->id : 0);
         if (!bytes) { return; }
         std::lock_guard lock(stats_mutex);
         stats.state_d2h_count += 1;
@@ -1277,7 +1283,7 @@ struct SequenceCore<Instance>::Impl {
     // Loads the stored image of `tokens` and `media` computed as `identity` (state_identity) into
     // sequence `s`; false when the store no longer holds it.
     bool restore_stored(std::uint32_t s, const std::vector<TokenId>& tokens,
-                        const std::vector<MediaMark>& media, const ContextImageIdentity& identity) {
+                        const std::vector<MediaMark>& media, const ContextImageIdentity& identity, std::string_view session_key = {}) {
         auto& executor   = *instance.executor;
         store.trim(lineages[s], instance.executor->take_image_floor(s));
         std::optional<std::uint64_t> copied;
@@ -1292,7 +1298,7 @@ struct SequenceCore<Instance>::Impl {
                     copied = executor.load_image(s, header, pages, page_bytes, first);
                 }
             },
-            identity);
+            identity, session_key);
         if (!bytes) { return false; }
         std::lock_guard lock(stats_mutex);
         stats.state_h2d_count += 1;
@@ -1313,6 +1319,7 @@ struct SequenceCore<Instance>::Impl {
             executor.trim_pages(s, static_cast<std::uint32_t>(tokens.size()));
         }
         Slot& slot  = slots[s];
+        slot.session.reset();
         slot.fed    = tokens;
         slot.media  = media;
         slot.anchor.clear();
@@ -1335,6 +1342,7 @@ struct SequenceCore<Instance>::Impl {
     }
 
     static void forget(Slot& slot) {
+        slot.session.reset();
         slot.fed.clear();
         slot.anchor.clear();
         slot.media.clear();
@@ -1441,7 +1449,7 @@ struct SequenceCore<Instance>::Impl {
                     const auto candidate  = reuse(slots[s], prompt);
                     const auto current   = reuse(slots[*best], prompt);
                     if (candidate > current ||
-                        (candidate == current && slots[s].last_used < slots[*best].last_used)) {
+                        (candidate == current && store.colder_slot(slots[s], slots[*best], slots.size()))) {
                         best = s;
                     }
                 }
@@ -1492,6 +1500,7 @@ struct SequenceCore<Instance>::Impl {
         // checkpoint at the end of its last prompt when the prompt continues that, else from the
         // longest prefix the store keeps; what the sequence held goes to the store first.
         std::uint32_t reused = 0;
+        bool from_image = false;
         r.departs            = reuse_prefixes && r.reusable ? furthest_departure(r) : 0;
         if (reuse_prefixes && r.reusable) {
             // The sequence's state serves only a request that runs as it ran.
@@ -1523,7 +1532,7 @@ struct SequenceCore<Instance>::Impl {
                 retire(s);
                 bool restored = false;
                 try {
-                    restored = restore_stored(s, tokens, media, r.identity);
+                    restored = restore_stored(s, tokens, media, r.identity, r.session_key);
                 } catch (const RequestError&) {
                     forget(slot);
                 } // the prompt computes from its start
@@ -1531,6 +1540,7 @@ struct SequenceCore<Instance>::Impl {
                     forget(slot);
                     slot.fed   = std::move(tokens);
                     slot.media = std::move(media);
+                    from_image   = true;
                     reused       = from_store;
                     r.reuse_path = path;
                 }
@@ -1540,6 +1550,7 @@ struct SequenceCore<Instance>::Impl {
                     store_image(s, slot.fed, slot.media, nullptr, PrefixReusePath::PrivateEndpoint);
                 }
                 executor.restore(s, slot.snapshot);
+                slot.session.reset();
                 slot.fed     = slot.anchor;
                 slot.media   = slot.anchor_media;
                 reused       = anchored;
@@ -1578,7 +1589,14 @@ struct SequenceCore<Instance>::Impl {
             instance.set_images(s, models::qwen3_5::PreparedPromptAccess::view(r.prompt));
         }
         slot.request    = request;
-        slot.last_used  = ++use_clock;
+        if (reuse_prefixes && r.reusable) {
+            store.admitted();
+            if (store.enabled() && reused && !from_image && !r.disposable && !r.branches) {
+                store.continued(lineages[s], reused, slot.session, r.session_key, slots.size());
+            }
+        }
+        slot.session.reset();
+        slot.last_used = ++use_clock;
         slot.disposable = r.disposable;
         r.reused = r.prefilled = reused;
         r.seen_publication = store.publication();
@@ -1591,9 +1609,11 @@ struct SequenceCore<Instance>::Impl {
         store.filter_candidates(r.shared_at, reused, store.enabled() ? &lineages[s] : nullptr);
         if (reuse_prefixes && r.reusable && store.enabled() && !r.branches &&
             !r.disposable && !r.scores_prompt) {
+            const auto& prepared = models::qwen3_5::PreparedPromptAccess::view(r.prompt);
             r.departs = store.remember_departure(
-                r.prompt_tokens, r.media, r.identity,
-                r.departs, reused, r.anchor_at, kMinStoredTokens, 0, kept_states(r), lineages[s]);
+                r.prompt_tokens, prepared.block_hashes, r.media, r.identity,
+                r.departs, reused, r.anchor_at, kMinStoredTokens, 0, kept_states(r),
+                lineages[s], prepared.context_cache.grid);
         }
         place_departure(r, reused);
         place_checkpoint(r, reused);
@@ -1602,7 +1622,11 @@ struct SequenceCore<Instance>::Impl {
             const auto step = instance.model->expert_residency() == ExpertResidency::Device
                                   ? executor.options().prefill_chunk
                                   : executor.prompt_step();
-            store.plan_branch_steps(reused, r.anchor_at, step, r.shared_at, r.media);
+            const auto& prepared = models::qwen3_5::PreparedPromptAccess::view(r.prompt);
+            store.plan_branch_steps(reused, r.anchor_at, step, r.shared_at, r.media, 0,
+                                    prepared.tap_hints.hints,
+                                    static_cast<std::uint32_t>(r.prompt_tokens.size()),
+                                    r.message_checkpoint != 0);
         }
         if (drafts > 0) {
             r.speculative.enabled      = true;
@@ -2074,6 +2098,8 @@ struct SequenceCore<Instance>::Impl {
         result.prompt_logprobs = std::move(r.prompt_logprobs);
         const auto now = Clock::now();
         if (r.first_token == Clock::time_point{}) { r.first_token = r.last_token = now; }
+        const bool cancelled_prefill =
+            reason == FinishReason::Cancelled && r.prefill_end == Clock::time_point{};
         if (r.prefill_end == Clock::time_point{}) { r.prefill_end = now; }
         result.tool_calls                      = r.output.take_tool_calls();
         result.tool_call_parse                 = r.output.tool_call_parse_diagnostics();
@@ -2105,7 +2131,24 @@ struct SequenceCore<Instance>::Impl {
             instance.executor->trim_pages(
                 r.slot, static_cast<std::uint32_t>(std::max(held.fed.size(), held.anchor.size())));
         }
+        if (cancelled_prefill) {
+            // Use the same state and media checks as admission. A prefix the
+            // request had already reused does not salvage any new work.
+            bool retained = false;
+            if (reuse_prefixes && r.reusable && r.prefilled > r.reused) {
+                retained = reuse(held, r) > r.reused || find_stored(r, r.id).second > r.reused;
+            }
+            std::lock_guard lock(stats_mutex);
+            record_cancelled_prefill(stats, r.prefill_counted, retained);
+        }
         held.request = nullptr;
+        if (reuse_prefixes && reason != FinishReason::Cancelled && !r.session_key.empty()) {
+            const auto& prepared = models::qwen3_5::PreparedPromptAccess::view(r.prompt);
+            store.publish_session(r.session_key, r.id, held.session,
+                                  !held.fed.empty() && !held.disposable, held.fed,
+                                  prepared.block_hashes, static_cast<std::uint32_t>(r.prompt_tokens.size()),
+                                  prepared.trailing_extra);
+        }
         // The session the sequence keeps, which /slots lists under this slot.
         if (!held.fed.empty()) {
             result.slot           = static_cast<std::int32_t>(r.slot);
@@ -2150,7 +2193,7 @@ struct SequenceCore<Instance>::Impl {
                 auto tokens     = store.images()[image].tokens;
                 auto media      = store.images()[image].media;
                 const auto path = store.images()[image].path;
-                if (restore_stored(r.slot, tokens, media, r.identity)) {
+                if (restore_stored(r.slot, tokens, media, r.identity, r.session_key)) {
                     forget(slot);
                     slot.fed     = std::move(tokens);
                     slot.media   = std::move(media);
@@ -4107,6 +4150,9 @@ SequenceCore<Instance>::make_request(GroupMember& member, std::optional<std::uin
         request->reusable   = options.execution.allow_prefix_reuse && identity.reusable &&
                               !request->scores_prompt;
         request->disposable = data.tap_hints.disposable;
+        if (request->reusable && !request->disposable && !options.execution.branches) {
+            request->session_key = data.context_cache.live_session();
+        }
         request->lora_scales = data.lora_scales;
         request->lora_key    = data.lora_key;
         request->identity    = data.lora_key;
@@ -4172,8 +4218,10 @@ SequenceCore<Instance>::make_request(GroupMember& member, std::optional<std::uin
         // long system message, a checkpoint and a prompt step more). The moved anchor is a kept
         // state like the shared ones.
         request->closed_at          = closed_at;
-        request->message_checkpoint = MessageCheckpoint::at(
-            data.tap_hints.hints, closed_at, Impl::kept_states(*request), request->media);
+        if (impl_->store.automatic_message_checkpoint()) {
+            request->message_checkpoint = MessageCheckpoint::at(
+                data.tap_hints.hints, closed_at, Impl::kept_states(*request), request->media);
+        }
     }
     request->prompt_summary  = prompt_summary;
     request->prepare_seconds = prepare_seconds;

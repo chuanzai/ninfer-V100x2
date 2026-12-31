@@ -1,5 +1,7 @@
+#include "models/load_options.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/prefix/hybrid_host_layout.h"
+#include "runtime/engine/context_cache/hybrid_resource_manager.h"
 #include "runtime/engine/model_instance.h"
 
 #include <iostream>
@@ -32,6 +34,7 @@ constexpr std::uint64_t kMiB        = 1ULL << 20;
 ninfer::ContextCacheOptions budgeted(std::size_t budget_mib, std::uint32_t private_capacity,
                                      std::uint32_t shared_capacity, std::uint32_t configured) {
     ninfer::ContextCacheOptions cache;
+    cache.mode = ninfer::ContextCacheMode::Legacy;
     cache.host_cache_budget_bytes           = static_cast<std::size_t>(budget_mib * kMiB);
     cache.max_private_continuations         = private_capacity;
     cache.max_shared_prefixes               = shared_capacity;
@@ -66,6 +69,59 @@ int main() {
     using ninfer::runtime::normalize_engine_options;
 
     int failures = 0;
+    {
+        // A page moves only one residue sibling. The two main planes move
+        // 192 + 96 bytes, the backend moves 72. All three have aligned records.
+        namespace q35 = ninfer::models::qwen3_5;
+        const ninfer::KVPageGeometry main{
+            .page_tokens = 3,
+            .planes = {{ninfer::DType::BF16, 8, 4, 256, 2, 0},
+                       {ninfer::DType::BF16, 8, 4, 256, 2, 1},
+                       {ninfer::DType::I8, 16, 2}}};
+        const ninfer::KVPageGeometry backend{
+            .page_tokens = 3,
+            .device_plane_order = ninfer::PagedKVPlaneOrder::HeadMajor,
+            .planes = {{ninfer::DType::I8, 8, 3}}};
+        q35::StateImageHostLayout image{};
+        image.linear_conv.bytes         = 1920;
+        image.linear_recurrent.bytes    = 3072;
+        image.continuation_hidden.bytes = 8;
+        image.image_bytes               = 5376;
+        const auto layout = q35::detail::plan_hybrid_host_layout(main, &backend, image);
+        failures += check(layout.block_record_bytes > 360 && layout.block_payload() == 360 &&
+                              layout.image_bytes > 5000 && layout.image_payload == 5000,
+                          "host storage padding entered the transfer size");
+        // Three full pages and a tail went to the host. One page and a tail came back.
+        q35::HybridPrefixCacheStats cache;
+        cache.host_slab_bytes         = layout.slab_bytes;
+        cache.host_main_page_bytes    = layout.text_payload;
+        cache.host_backend_page_bytes = layout.backend_payload;
+        cache.host_image_bytes        = layout.image_payload;
+        cache.host_image_writes       = 2;
+        cache.host_block_writes       = 3;
+        cache.host_tail_writes        = 1;
+        cache.host_image_restores     = 1;
+        cache.host_block_restores     = 1;
+        cache.host_tail_restores      = 1;
+        ninfer::RuntimeStats stats;
+        ninfer::runtime::publish_hybrid_transfers(cache, stats);
+        failures += check(stats.state_d2h_bytes == 10000 && stats.state_h2d_bytes == 5000 &&
+                              stats.main_kv_d2h_bytes == 1152 && stats.main_kv_h2d_bytes == 576 &&
+                              stats.backend_kv_d2h_bytes == 288 && stats.backend_kv_h2d_bytes == 144 &&
+                              stats.hybrid_host_write_bytes == 11440 &&
+                              stats.hybrid_host_restore_bytes == 5720,
+                          "host transfers lost a tail, included slab padding or counted a page twice");
+        cache.host_backend_page_bytes =
+            q35::detail::plan_hybrid_host_layout(main, nullptr, image).backend_payload;
+        cache.host_tail_writes = cache.host_tail_restores = 0;
+        ninfer::runtime::publish_hybrid_transfers(cache, stats);
+        failures += check(!stats.backend_kv_d2h_pages && !stats.backend_kv_h2d_pages &&
+                              !stats.backend_kv_d2h_bytes && !stats.backend_kv_h2d_bytes &&
+                              stats.hybrid_host_write_bytes == 10864 &&
+                              stats.hybrid_host_restore_bytes == 5288,
+                          "a device-only tail or absent backend contributed host bytes");
+    }
+
 
     // A single request can materialize up to kMaximumPreparedPromptCacheCandidatesPerRequest
     // distinct shared-prefix candidates on its own: four explicit markers plus the engine's
@@ -75,6 +131,7 @@ int main() {
     // cache hits to its own prior turns as soon as the catalog fills.
     for (const std::uint32_t concurrency : {1U, 2U, 8U}) {
         EngineOptions options;
+        options.context_cache.mode = ninfer::ContextCacheMode::Legacy;
         options.max_concurrency = concurrency;
         const EngineOptions normalized = normalize_engine_options(options);
         const std::uint32_t default_shared_prefixes = *normalized.context_cache.max_shared_prefixes;
@@ -89,6 +146,7 @@ int main() {
     // An explicit override is still respected verbatim, including a deliberately small value.
     {
         EngineOptions options;
+        options.context_cache.mode = ninfer::ContextCacheMode::Legacy;
         options.max_concurrency               = 1;
         options.context_cache.max_shared_prefixes = 1;
         const EngineOptions normalized = normalize_engine_options(options);
@@ -127,11 +185,10 @@ int main() {
                           "disabled context cache kept endpoint anchors");
     }
 
-    // Endpoint anchors are a default of the checkpoint catalog. They need long-anchor capacity,
-    // and the hybrid prefix cache, which keeps no long anchors, turns them off rather than
-    // refusing the default.
+    // The catalog uses long-anchor capacity. The tree keeps an existing endpoint in place.
     {
         EngineOptions options;
+        options.context_cache.mode = ninfer::ContextCacheMode::Legacy;
         options.max_concurrency = 1;
         failures += check(normalize_engine_options(options).context_cache.endpoint_anchors,
                           "the default catalog did not keep endpoint anchors");
@@ -141,13 +198,17 @@ int main() {
         EngineOptions hybrid;
         hybrid.max_concurrency    = 1;
         hybrid.context_cache.mode = ninfer::ContextCacheMode::Hybrid;
+        failures += check(normalize_engine_options(hybrid).context_cache.endpoint_anchors,
+                          "the tree lost endpoint anchors by default");
+        hybrid.context_cache.endpoint_anchors = false;
         failures += check(!normalize_engine_options(hybrid).context_cache.endpoint_anchors,
-                          "the hybrid prefix cache kept endpoint anchors");
+                          "the tree ignored an explicit endpoint opt-out");
     }
 
     // A zero budget turns off both Host pools without taking Device anchors away.
     for (const auto count : {0U, 2U, ninfer::ContextCacheOptions::kDefaultLongAnchors}) {
         EngineOptions options;
+        options.context_cache.mode = ninfer::ContextCacheMode::Legacy;
         options.context_cache.host_cache_budget_bytes = 0;
         if (count != ninfer::ContextCacheOptions::kDefaultLongAnchors) {
             options.context_cache.max_long_anchors_per_continuation = count;
@@ -164,6 +225,7 @@ int main() {
     // state images per owner and leave at least half the budget for KV.
     for (std::uint32_t n = 0; n <= 4; ++n) {
         EngineOptions options;
+        options.context_cache.mode = ninfer::ContextCacheMode::Legacy;
         options.max_concurrency = 1;
         const auto mib = 2 * (11 + n * 2) + 1;
         options.context_cache.host_cache_budget_bytes = mib * kMiB;
@@ -250,6 +312,7 @@ int main() {
     // and Host KV gets 52000 * 2^20 - that = 27,296,221,184 B.
     {
         ninfer::ContextCacheOptions cache;
+        cache.mode = ninfer::ContextCacheMode::Legacy;
         cache.host_cache_budget_bytes           = static_cast<std::size_t>(52000ULL * kMiB);
         cache.max_private_continuations         = 4;
         cache.max_shared_prefixes               = 7;
@@ -272,17 +335,17 @@ int main() {
         EngineOptions options;
         options.max_concurrency                = 2;
         options.prefill_chunk                  = 2048;
-        options.context_cache.mode             = ninfer::ContextCacheMode::Hybrid;
         const EngineOptions normalized         = normalize_engine_options(options);
         const ninfer::ContextCacheOptions& out = normalized.context_cache;
         failures +=
-            check(out.host_cache_budget_bytes == ninfer::kDefaultHybridHostCacheBytes &&
+            check(out.mode == ninfer::ContextCacheMode::Hybrid &&
+                      out.host_cache_budget_bytes == ninfer::kDefaultHybridHostCacheBytes &&
                       out.hybrid.device_snapshot_slots == 4U && out.device_state_slots == 4U &&
-                      out.hybrid.fit_device_snapshot_slots &&
+                      out.hybrid.fit_device_snapshot_slots && out.progress_anchor_tokens == 0U &&
                       out.hybrid.max_new_taps == 8U && out.hybrid.tap_ladder_tokens == 4096U &&
                       out.hybrid.tap_min_gap_tokens == 2048U && out.host_state_slots == 0 &&
                       out.host_kv_capacity_bytes == 0 && out.max_private_continuations == 2U &&
-                      out.max_shared_prefixes == 0U && out.max_long_anchors_per_continuation == 0U,
+                      out.max_shared_prefixes == 0U && !out.max_long_anchors_per_continuation,
                   "hybrid defaults did not derive from concurrency, chunk and Host tier");
     }
 
@@ -320,12 +383,96 @@ int main() {
                   "explicit hybrid overrides were not preserved");
     }
 
-    // Hybrid mode rejects Legacy capacities and out-of-range tuning.
+    {
+        EngineOptions options;
+        options.context_cache.mode = ninfer::ContextCacheMode::Legacy;
+        failures += check(normalize_engine_options(options).context_cache.progress_anchor_tokens == 16384U,
+                          "the catalog lost its default progress interval");
+        options.context_cache.mode = ninfer::ContextCacheMode::Hybrid;
+        options.context_cache.value_aware_demote = true;
+        failures += check(normalize_engine_options(options).context_cache.value_aware_demote,
+                          "the tree lost the rebuild policy");
+        options.context_cache.release_diverged_checkpoints = true;
+        failures += check(normalize_engine_options(options).context_cache.release_diverged_checkpoints,
+                          "the tree lost the release policy");
+        options.context_cache.thorough_admission_search = true;
+        const auto thorough = normalize_engine_options(options).context_cache;
+        failures += check(thorough.mode == ninfer::ContextCacheMode::Hybrid && thorough.thorough_admission_search,
+                          "a thorough search must keep the selected cache");
+        failures += check(!thorough.long_anchor_min_spacing_tokens,
+                          "the tree acquired an implicit message interval");
+        options.context_cache.long_anchor_min_spacing_tokens = 0;
+        failures += check(normalize_engine_options(options).context_cache
+                              .long_anchor_min_spacing_tokens == 0U,
+                          "the tree lost an explicit zero message spacing");
+        for (const auto mode : {ninfer::ContextCacheMode::Images, ninfer::ContextCacheMode::Hybrid}) {
+            auto capped = options;
+            capped.context_cache.mode = mode;
+            capped.context_cache.progress_anchor_tokens = 4096;
+            const auto automatic = normalize_engine_options(capped).context_cache;
+            failures += check(!automatic.max_long_anchors_per_continuation &&
+                                  automatic.progress_anchor_tokens == 4096,
+                              "a cache inherited the catalog's history limit");
+            capped.context_cache.max_long_anchors_per_continuation = 0;
+            const auto none = normalize_engine_options(capped).context_cache;
+            failures += check(none.mode == mode && none.max_long_anchors_per_continuation == 0 &&
+                                  !none.endpoint_anchors && none.progress_anchor_tokens == 0,
+                              "zero must disable optional private anchors in either cache");
+        }
+        auto no_taps = options;
+        no_taps.context_cache.hybrid.max_new_taps = 0;
+        no_taps.context_cache.max_long_anchors_per_continuation = 3;
+        const auto limit = normalize_engine_options(no_taps).context_cache;
+        failures += check(limit.max_long_anchors_per_continuation == 3 && limit.endpoint_anchors,
+                          "the tap budget cannot disable independent endpoint retention");
+        options.context_cache.progress_anchor_tokens = 4096;
+        failures += check(normalize_engine_options(options).context_cache.progress_anchor_tokens == 4096U,
+                          "an explicit progress interval was lost");
+        options.context_cache.progress_anchor_tokens = 255;
+        bool rejected = false;
+        try {
+            (void)normalize_engine_options(options);
+        } catch (const std::invalid_argument&) { rejected = true; }
+        failures += check(rejected, "the hybrid tree accepted a progress interval below 256");
+    }
+
+    for (const auto extra : {0U, 2U, 65U}) {
+        EngineOptions options;
+        options.max_concurrency = 2;
+        options.context_cache.mode = ninfer::ContextCacheMode::Hybrid;
+        options.context_cache.device_state_slots = extra;
+        const auto out = normalize_engine_options(options).context_cache;
+        failures += check(out.device_state_slots == extra &&
+                              out.hybrid.device_snapshot_slots == extra &&
+                              !out.hybrid.fit_device_snapshot_slots,
+                          "the active lane guarantee must not add a staging image");
+        failures += check(ninfer::models::stop_hold_slots(out, 2) == (extra == 0 ? 2U : 0U),
+                          "a separate stop hold is only needed without snapshot slots");
+        auto tight = out;
+        tight.stop_hold_images = false;
+        failures += check(!ninfer::models::stop_hold_slots(tight, 2),
+                          "a stop hold did not yield to the requested KV capacity");
+    }
+    {
+        EngineOptions options;
+        options.max_concurrency = 2;
+        options.context_cache.mode = ninfer::ContextCacheMode::Hybrid;
+        options.context_cache.max_private_continuations = 7;
+        options.context_cache.max_shared_prefixes = 0;
+        const auto cache = normalize_engine_options(options).context_cache;
+        failures += check(cache.hybrid.private_limit == 7 && cache.hybrid.shared_limit == 0 &&
+                              cache.max_private_continuations == 2 && cache.max_shared_prefixes == 0,
+                          "tree history limits must not allocate extra address spaces");
+    }
+    // Reject conflicting capacities and out-of-range tuning.
     for (int variant = 0; variant < 4; ++variant) {
         EngineOptions options;
         options.context_cache.mode = ninfer::ContextCacheMode::Hybrid;
-        if (variant == 0) { options.context_cache.device_state_slots = 2; }
-        if (variant == 1) { options.context_cache.max_private_continuations = 4; }
+        if (variant == 0) {
+            options.context_cache.device_state_slots = 2;
+            options.context_cache.hybrid.device_snapshot_slots = 2;
+        }
+        if (variant == 1) { options.context_cache.max_private_continuations = 0; }
         if (variant == 2) { options.context_cache.hybrid.device_snapshot_slots = 65; }
         if (variant == 3) { options.context_cache.hybrid.tap_min_gap_tokens = 16; }
         bool rejected = false;
@@ -335,6 +482,30 @@ int main() {
         failures += check(rejected, "hybrid normalization accepted an invalid capacity");
     }
 
+    {
+        EngineOptions options;
+        auto& cache = options.context_cache;
+        cache.mode = ninfer::ContextCacheMode::Hybrid;
+        cache.host_state_slots = 0;
+        cache.host_kv_capacity_bytes = 16U << 20;
+        const auto out = normalize_engine_options(options).context_cache;
+        failures += check(out.host_limits && out.host_limits->images == 0 &&
+                              out.host_limits->kv_bytes == (16U << 20) &&
+                              out.hybrid.max_new_taps == 2 && !out.host_cache_budget_bytes,
+                          "separate Host limits must not allocate a default pool");
+        cache.host_limits = ninfer::ContextCacheOptions::HostLimits{3, 0};
+        cache.mode = ninfer::ContextCacheMode::Legacy;
+        const auto catalog = normalize_engine_options(options).context_cache;
+        failures += check(catalog.host_state_slots == 3 && !catalog.host_kv_capacity_bytes,
+                          "the catalog ignored explicit component limits");
+        cache.mode = ninfer::ContextCacheMode::Hybrid;
+        cache.host_cache_budget_bytes = 0;
+        bool rejected = false;
+        try { (void)normalize_engine_options(options); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        failures += check(rejected, "explicit split and combined Host budgets must conflict");
+    }
+
     // The hybrid Host budget buys whole slabs; it must hold one snapshot (image slabs + tail slab)
     // plus one block. A 2 MiB slab and a 7-slab image need 9 slabs = 18 MiB; 0 disables the tier.
     {
@@ -342,6 +513,18 @@ int main() {
         layout.slab_bytes  = 2ULL << 20;
         layout.image_slabs = 7;
         using ninfer::models::qwen3_5::detail::hybrid_host_slabs;
+        failures += check(hybrid_host_slabs(layout, 0, 3) == 21 &&
+                              hybrid_host_slabs(layout, (5U << 20), 0) == 2 &&
+                              hybrid_host_slabs(layout, (5U << 20), 3) == 23,
+                          "separate Host counts include whole KV slabs and padded states");
+        bool empty = false;
+        try { (void)hybrid_host_slabs({}, 0, 1); }
+        catch (const std::logic_error&) { empty = true; }
+        failures += check(empty, "a separate state limit requires a physical slab layout");
+        bool too_many = false;
+        try { (void)hybrid_host_slabs(layout, 0, UINT32_MAX); }
+        catch (const std::overflow_error&) { too_many = true; }
+        failures += check(too_many, "unrepresentable state count must fail before allocation");
         failures += check(hybrid_host_slabs(layout, 0) == 0, "a zero Host budget must disable");
         failures += check(hybrid_host_slabs(layout, 18ULL << 20) == 9U,
                           "the minimum Host budget did not buy exactly one snapshot and a block");

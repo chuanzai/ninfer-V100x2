@@ -246,7 +246,7 @@ struct HybridPrefixCacheOptions {                           // used only when mo
 };
 
 struct ContextCacheOptions {                  // existing struct, extended
-    ContextCacheMode mode = ContextCacheMode::Legacy; // the Engine's default; ninfer-serve selects Hybrid
+    ContextCacheMode mode = ContextCacheMode::Hybrid;
     HybridPrefixCacheOptions hybrid;
     // Hybrid mode: host_cache_budget_bytes (--host-cache-mib) sizes the one slab pool.
     // ... existing Legacy fields unchanged ...
@@ -266,8 +266,9 @@ prefill_chunk` and a Host tier present when the budget is nonzero:
 | `tap_min_gap_tokens` | `max(1024, chunk)` | the same |
 | KV capacity (`ninfer-serve`) | `--kv-capacity auto` unless given | free VRAM becomes Device block cache |
 
-Legacy capacity options (`device_state_slots`, catalogs, anchors) are rejected, and the Legacy
-Host pools (`host_state_slots`, `host_kv_capacity_bytes`) are zero in Hybrid mode.
+The tree accepts device, host, history and shared boundary limits. It uses its own pinned
+slabs. The catalog host pools stay empty. The `owner-limits` scenario exercises separate
+sessions on one lane, pressure, restore, erase and two children of the same endpoint.
 
 ---
 
@@ -280,4 +281,4 @@ Host pools (`host_state_slots`, `host_kv_capacity_bytes`) are zero in Hybrid mod
 | Write-through competes with decode | Copy engines only, batched when a lane releases its blocks; decode rounds/s were unchanged with prefetch and write-through active. Write-through can be throttled when decode is active without changing correctness. |
 | Unbacked device eviction deletes subtrees | Only happens with no or full host cache. Backed entries are always preferred. |
 | Large pinned allocations on Windows | Chunked allocation; the startup ledger reports the resolved size. |
-| Hybrid mode ignores session keys | Content addressing reproduces chain reuse; the protocol surface is unchanged in both modes. |
+| Two sessions share an endpoint | Only a newer completion can move each binding. The last live owner protects the shared image until expiry or eviction. |

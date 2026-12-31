@@ -621,8 +621,12 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
     pressure_private_owner_scratch_.resize(continuation_capacity);
     pressure_shared_owner_scratch_.resize(shared_prefix_capacity);
     pressure_private_drop_scratch_.resize(continuation_capacity);
-    const std::size_t pressure_checkpoint_capacity =
-        2U + context_cache.max_long_anchors_per_continuation.value_or(0U);
+    // The tree plans history within its tap budget. It needs no catalog
+    // scratch or per-lane descriptor array for an explicit history limit.
+    const std::size_t catalog_anchors = context_cache.mode == ContextCacheMode::Legacy
+                                            ? context_cache.max_long_anchors_per_continuation.value_or(0U)
+                                            : 0U;
+    const std::size_t pressure_checkpoint_capacity = 2U + catalog_anchors;
     for (auto& dropped : pressure_private_drop_scratch_) {
         dropped.reserve(pressure_checkpoint_capacity);
     }
@@ -912,7 +916,7 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
         sequence.ledger.reserve(static_cast<std::size_t>(capacity) + 1ULL);
         sequence.prefix_identity.reserve(static_cast<std::size_t>(capacity) + 1ULL);
         sequence.prefix_digests.reserve(static_cast<std::size_t>(capacity) + 1ULL);
-        sequence.long_anchors.reserve(context_cache.max_long_anchors_per_continuation.value_or(0));
+        sequence.long_anchors.reserve(catalog_anchors);
         // One retained shared resume source can coexist with every fixed per-request candidate
         // and, when a request asks for it, every prefix-grid candidate.
         sequence.shared_prefix_references.reserve(8U + kPrefixGridCandidates);
@@ -1449,12 +1453,22 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
     out.kv_recall_index_bytes        = kv_recall ? kv_recall->index_bytes() : 0;
     out.host_state_image_bytes       = state_images->host_layout().image_bytes;
     out.host_kv_page_group_bytes     = text_host_kv_page_stride;
-    out.host_cache_budget_bytes      = context_cache.host_cache_budget_bytes.value_or(0);
+    out.host_cache_budget_bytes      = context_cache.host_budget().value_or(0);
     if (host_state_images) {
         out.host_state_capacity_slots = host_state_images->capacity();
         out.host_state_occupied_slots = host_state_images->occupied();
     }
-    if (host_kv_arena) {
+    if (hybrid_) {
+        const auto& config = hybrid_->index().config();
+        const auto stats = hybrid_stats();
+        // With a shared pool each capacity is the maximum when the
+        // other class is empty. The two maxima are not additive.
+        out.host_state_capacity_slots =
+            config.host_image_limit.value_or(config.host_slabs / config.image_slabs);
+        out.host_state_occupied_slots = stats.host_state_slots;
+        out.host_kv_capacity_bytes = config.kv_limit() * stats.host_slab_bytes;
+        out.host_kv_occupied_bytes = stats.host_kv_slabs * stats.host_slab_bytes;
+    } else if (host_kv_arena) {
         out.host_kv_capacity_bytes = host_kv_arena->capacity_bytes();
         out.host_kv_occupied_bytes = host_kv_arena->occupied_bytes();
     }

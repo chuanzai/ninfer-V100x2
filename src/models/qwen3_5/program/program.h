@@ -250,6 +250,8 @@ public:
         std::size_t planes     = 0;
         // What a page takes on the device wherever its planes lie: its --kv-recall records.
         std::size_t device_page_bytes = 0;
+        // Already spoken for, including any alignment of separately limited images.
+        std::size_t cache_bytes = 0;
     };
     [[nodiscard]] HostTierShape host_tier_shape() const;
 
@@ -264,6 +266,7 @@ public:
 // Hybrid prefix cache admission quote (docs/maintainer/hybrid-prefix-cache-spec.md §6). The
 // summary already carries the selected reuse frontier; it is exact at admission.
 struct HybridAdmissionQuote {
+    std::uint64_t publication_order = 0;
     runtime::Readiness readiness = runtime::Readiness::TemporarilyBlocked;
     runtime::LaneId destination{};
     runtime::RequestPlanSummary summary;
@@ -292,6 +295,8 @@ struct HybridPrefixCacheStats {
     std::uint32_t device_evictable_blocks    = 0;
     std::uint32_t host_slabs                 = 0;
     std::uint32_t host_free_slabs            = 0;
+    std::uint32_t host_state_slots           = 0;
+    std::uint32_t host_kv_slabs              = 0;
     std::uint64_t host_slab_bytes            = 0;
     std::uint32_t free_device_snapshot_slots = 0;
     std::uint64_t admissions                 = 0;
@@ -309,8 +314,10 @@ struct HybridPrefixCacheStats {
     std::uint64_t host_image_restores        = 0;
     std::uint64_t host_block_restores        = 0;
     std::uint64_t host_tail_restores         = 0;
-    std::uint64_t host_write_bytes           = 0;
-    std::uint64_t host_restore_bytes         = 0;
+    std::uint64_t host_tail_writes           = 0;
+    std::uint64_t host_image_bytes           = 0;
+    std::uint64_t host_main_page_bytes       = 0;
+    std::uint64_t host_backend_page_bytes    = 0;
     std::uint64_t evicted_blocks             = 0;
     std::uint64_t host_snapshot_evictions    = 0;
     std::uint64_t host_dead_reclaims         = 0;
@@ -1042,8 +1049,8 @@ struct AbortResult {
     runtime::ConsumeStatus status = runtime::ConsumeStatus::InvariantMismatch;
     GenerationTimings timings;
     SpeculativeStats speculative;
-    // True when the aborted lane's live state was published as a continuation endpoint at its
-    // last committed frontier instead of being discarded.
+    // The abort kept a continuation or a resumable checkpoint. Only the catalog
+    // transfers a continuation handle to the resource manager.
     bool salvaged = false;
     ContinuationSummary summary;
     std::optional<ContinuationHandle> continuation;
@@ -1310,6 +1317,7 @@ public:
     [[nodiscard]] std::uint32_t hybrid_prefetch_room() const noexcept;
     void set_branch_handoff(BranchHandoff observer);
     [[nodiscard]] SessionSnapshot resident_branch(std::uint32_t lane, std::string_view binding);
+    [[nodiscard]] std::uint32_t hybrid_lane_slot(std::uint32_t lane) const noexcept;
     [[nodiscard]] SlotState hybrid_slot_state(std::uint32_t lane) const;
     [[nodiscard]] SessionSnapshot save_branch(std::uint32_t lane, std::string_view binding);
     [[nodiscard]] SlotState restore_branch(std::uint32_t lane, std::span<const std::uint8_t> bytes,

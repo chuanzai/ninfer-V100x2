@@ -11,7 +11,8 @@ It can reuse matching prompt blocks and recurrent snapshots. Use `--host-cache-m
 A value of zero keeps that cache on the GPU.
 
 Select `--use-original-prefix-caching` for the [checkpoint catalog](https://iamwavecut.github.io/ninfer-all/docs/maintainer/resource-scheduling-and-context-cache.html).
-Options specific to the catalog, including `--host-kv-mib` and `--max-shared-prefixes`, also select it.
+The host limits (`--host-state-slots`, `--host-kv-mib`) and history limits
+(`--max-private-continuations`, `--max-shared-prefixes`) keep the selected cache.
 The hybrid cache is the default for pipeline stages and tensor parallelism too. It shares the
 immutable part of a direct graft and keeps the last partial page private. Use `--prefix-cache-file`
 to save the host tier at shutdown. Use `--slot-save-path DIR` to save a single branch.
@@ -32,14 +33,22 @@ when the host budget is zero. The checkpoint must fit in the selected tier. Miss
 direct graft requests use in-memory reuse. Keep the same artifact path, modification
 time, adapters, resolved rotation scaling, tensor layout and build when restarting. The hybrid files have a separate namespace.
 
-Use `--use-original-prefix-caching` to reuse its existing disk files. When a private continuation is evicted,
-by pressure or by the catalog limit, it is written there before its memory is released: its KV pages
-as a prefix chain, the StateImage at its endpoint, and the tail page and StateImage of its rewrite
-seam and of its three earliest long anchors. The continuations still resident at shutdown are
-written the same way. Pages are keyed by the prefix digest at their last token and by the execution
-profile, so an identical prefix is stored once, and the files survive restarts. Each artifact (and
-each [DSpine](https://iamwavecut.github.io/ninfer-all/docs/maintainer/dspine.html) drafter beside it) gets its own subdirectory and each KV format,
-stride and YaRN setting its own files, so one model or profile never restores another's KV. `--disk-kv-gib` (default 64) is the total budget
+Use `--use-original-prefix-caching` to read disk files from the checkpoint catalog.
+Use the same model, adapters, build and GPU layout that wrote the files. If the tensor split
+changes or you do not know the original layout, use a fresh directory. The old disk keys
+omit the per-device recurrent layout. Two splits can use the same number of bytes and
+place different channels at the same offset.
+
+When disk writes are enabled, the catalog tries to save each private continuation before
+release and each resident continuation at shutdown. The write covers the KV prefix chain
+and endpoint state, plus the tail page and state of the rewrite point and the three earliest
+long anchors. A time limit can stop the write before all pages reach disk.
+The prefix digest at the last token of each page and the execution profile identify
+that page across restarts. Identical prefixes share pages. Each artifact and its
+[DSpine](https://iamwavecut.github.io/ninfer-all/docs/maintainer/dspine.html) drafter have
+a separate directory. KV format, stride and YaRN settings select the files in it.
+
+`--disk-kv-gib` (default 64) is the total budget
 of the running model and profile, split 65/25/10 across Main KV, Backend KV and StateImages (85/15
 without a backend); the least recently used page goes first. The files of other models and profiles
 under `DIR` neither count toward it nor are deleted: remove those you no longer need. The files are sparse until written, and a torn page fails its CRC and reads as
@@ -126,13 +135,25 @@ shorter prefix. The final reuse count includes only the longest match. Once the 
 computed any tokens, it keeps that state. Qwen4 and Flash-Next can also share the active
 sequence's [complete KV pages](#shared-pages).
 
-When space runs out, the store keeps prefixes with more recent branches first, then those with
+With `--recency-eviction`, the store uses the time of the last hit or publication
+to choose which idle images to release. This order takes precedence over branch
+counts, restore counts, session keys and inherited demand. A prefix cache file
+preserves the order. The separate disk tier has no usage log. At restart, it
+assigns initial ages in directory scan order.
+
+By default, when space runs out, the store keeps prefixes with more recent branches first, then those with
 more recent restore activity. For equally popular states, it compares the tokens of prefill
 that a restore saves per byte it can reclaim. It breaks ties by recency. Cold states with no
 active branches or recent restores leave in order of last use. Several checkpoints along one branch
 count once. A restore of a descendant refreshes its branch in each ancestor. Only the restored
 state gains a new child. A lookup or a duplicate save gives no hit. A new tail can be skipped if it would
 displace a reused prefix. A requested restore or explicit session save can still make room.
+
+With `--context-cache-policy rolling`, a longer image can inherit demand from
+the state that the request resumed. The store can replace an image with equal or
+lower demand if it has no other active branches. A rewind past the restored
+position discards the inherited demand. A session key cannot transfer demand
+from a checkpoint held only by another named session.
 
 The store ages this history as it handles new images and restores. One window is the number of
 images of that size the host budget holds, with a minimum of eight. Each half window halves the weight of
@@ -271,8 +292,11 @@ The optional checkpoint catalog saves message boundaries, observed splits and
 [endpoint anchors](https://iamwavecut.github.io/ninfer-all/docs/server-options.html#--no-endpoint-anchors).
 
 A restore increases the weight of the state that served it. The weight halves every half window
-of cache activity. The hybrid index counts published blocks and image slabs. The catalog counts
-requests in its demand window. The image store counts image demand relative to the host budget.
+of cache activity. The hybrid index counts one unit per new KV block. It counts a checkpoint
+by its size in slabs when KV and states share a host budget. With separate state slots or
+no host cache, each checkpoint counts as one unit. When a lane takes back its only copy of
+an anonymous checkpoint, the nearest retained anonymous prefix can inherit its demand.
+The catalog counts requests in its demand window. The image store counts image demand relative to the host budget.
 Idle time alone does not age an entry. When a different workload uses the cache, older hits
 lose weight. Active requests keep their pages. A checkpoint that no longer fits can be skipped.
 

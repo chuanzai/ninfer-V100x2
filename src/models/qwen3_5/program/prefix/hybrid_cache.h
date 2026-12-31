@@ -70,8 +70,7 @@ struct HybridCacheCounters {
     std::uint64_t host_block_restores = 0; // prefetched blocks included
     std::uint64_t prefetched_blocks   = 0;
     std::uint64_t host_tail_restores  = 0;
-    std::uint64_t host_write_bytes    = 0;
-    std::uint64_t host_restore_bytes  = 0;
+    std::uint64_t host_tail_writes    = 0;
     std::uint64_t evicted_blocks      = 0;
 };
 
@@ -133,6 +132,9 @@ public:
     [[nodiscard]] const HybridCacheCounters& counters() const noexcept { return counters_; }
 
     [[nodiscard]] bool host_tier() const noexcept { return !host_chunks_.empty(); }
+    [[nodiscard]] bool host_import() const noexcept {
+        return host_tier() && config_.host_blocks && config_.host_image_limit != 0U;
+    }
 
     [[nodiscard]] const HybridHostLayout& host_layout() const noexcept { return host_layout_; }
     [[nodiscard]] std::byte* slab(std::uint32_t id) const noexcept;
@@ -164,7 +166,17 @@ public:
     void attach_image(runtime::prefix_cache::SnapshotRef snapshot, StateImageHandle image);
     [[nodiscard]] StateImageHandle image(runtime::prefix_cache::SnapshotRef snapshot) const;
 
+    // A worker with no spare state images can lend an idle lane's endpoint to the
+    // index and take it back at activation. A transient tap only borrows a read.
+    void take_idle_image(runtime::prefix_cache::SnapshotRef snapshot);
+    bool write_live_image(runtime::prefix_cache::SnapshotRef snapshot, StateImageHandle source,
+                          runtime::prefix_cache::SnapshotRef keep, RankStreams producers,
+                          cudaStream_t transfer);
+    bool reclaim_idle_image(RankStreams producers, cudaStream_t transfer);
+
     // ---- Host write-through (§9.3) --------------------------------------------------------------
+    [[nodiscard]] std::optional<std::uint32_t>
+    acquire_slot(RankStreams producers, cudaStream_t transfer, double claim);
     // Copies a Device-resident snapshot (image and tail) to Host slabs, evicting nothing worth
     // more than it and never `keep` (the lane's newest superseded tap, §9.3). Returns false when
     // there is no Host tier, no slabs could be freed or the driver refused the copy
@@ -279,6 +291,7 @@ private:
     struct PendingWrite {
         std::vector<runtime::prefix_cache::NodeRef> nodes;
         std::optional<runtime::prefix_cache::SnapshotRef> snapshot;
+        bool tail        = false;
         cudaEvent_t done = nullptr;
     };
 
@@ -362,6 +375,8 @@ private:
     std::vector<std::optional<HybridBlockPages>> blocks_;
     std::vector<std::uint32_t> free_blocks_;
     std::vector<StateImageHandle> images_;
+    runtime::prefix_cache::SnapshotRef returning_image_;
+    runtime::prefix_cache::SnapshotRef transient_image_;
     std::deque<PendingWrite> pending_;
     // Restore order within one forward pass, and the text KV planes each attention layer owns.
     std::vector<HybridRestoreLayer> layers_;

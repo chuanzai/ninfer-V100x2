@@ -141,6 +141,270 @@ void backup_snapshot(PrefixCacheIndex& index, SnapshotRef snapshot) {
     index.check_invariants();
 }
 
+void test_history_limits() {
+    RecordingBackend backend;
+    auto config = small_config(32, 12);
+    config.private_limit = 2;
+    config.shared_limit = 1;
+    PrefixCacheIndex index(config, backend);
+    const auto left = make_tokens(321, 71);
+    auto right = left;
+    right[196] += 1;
+    const auto a = insert_sequence(index, backend, left);
+    const auto b = insert_sequence(index, backend, right);
+    const auto common = publish_at(index, backend, a, left, 129, SnapshotKind::Tap);
+    const auto shared = publish_at(index, backend, b, right, 191, SnapshotKind::Boundary);
+    const auto old = publish_at(index, backend, a, left, 210, SnapshotKind::Tap);
+    const auto end = publish_at(index, backend, a, left, 321, SnapshotKind::Endpoint);
+    const auto branch = publish_at(index, backend, b, right, 321, SnapshotKind::Endpoint);
+    require(index.trim_owners({}) && index.valid(common) && index.valid(old) &&
+                index.valid(end) && index.valid(branch),
+            "intermediate checkpoints must not consume extra private owners");
+    require(index.trim_owners(std::array{end, branch}) && index.valid(old),
+            "a continuation counted twice when its request became active");
+    index.pin_snapshot(old);
+    require(!index.trim_owners(std::array{branch, SnapshotRef{}}) &&
+                index.valid(old) && index.valid(end), "a reader lost part of its branch");
+    index.unpin_snapshot(old);
+    require(index.trim_owners(std::array{branch, SnapshotRef{}}) &&
+                !index.valid(old) && !index.valid(end) && index.valid(common) &&
+                index.valid(shared) && index.valid(branch),
+            "cold admission did not release exactly one private history");
+    const auto other = publish_at(index, backend, b, right, 255, SnapshotKind::Boundary);
+    index.pin_snapshot(shared);
+    require(index.trim_owners(std::array{branch, branch}) && index.valid(shared) &&
+                !index.valid(other) && index.valid(branch),
+            "a shared limit evicted a pinned boundary or a private history");
+    index.unpin_snapshot(shared);
+    require(index.trim_owners(std::array{SnapshotRef{}, SnapshotRef{}}) &&
+                index.valid(shared) && !index.valid(common) && !index.valid(branch),
+            "cold lanes must leave only the separately budgeted shared boundary");
+    index.check_invariants();
+}
+
+void test_idle_restore_under_pressure() {
+    RecordingBackend backend;
+    // One large state occupies a dedicated slot. Advancing a shared
+    // KV clock by its byte size would expire the hit in two captures.
+    auto config = small_config(37, 2);
+    config.image_slabs = 37;
+    config.image_bytes = 37U << 20U;
+    config.host_image_limit = 1;
+    config.host_blocks = false;
+    PrefixCacheIndex index(config, backend);
+    const auto tokens = make_tokens(640, 45);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto base = publish_at(index, backend, path, tokens, 512, SnapshotKind::Boundary);
+    backup_snapshot(index, base);
+    index.release_idle_image(base);
+    const auto tip = publish_at(index, backend, path, tokens, 528, SnapshotKind::Endpoint);
+    index.note_hit(tip);
+    index.release_idle_image(tip);
+    require(!index.valid(tip) && index.snapshot(base).hits == 1,
+            "taking an idle state lost the demand for the remaining prefix");
+
+    // Neither a copy retry nor a second short extension is another restore.
+    const auto next = publish_at(index, backend, path, tokens, 560, SnapshotKind::Tap);
+    index.pin_snapshot(next);
+    for (unsigned i = 0; i < 8; ++i) {
+        require(!index.begin_snapshot_host_fill(next), "a retry displaced its only fallback");
+    }
+    index.unpin_snapshot(next);
+    index.release_idle_image(next);
+    const auto other = make_tokens(576, 71);
+    const auto branch = insert_sequence(index, backend, other);
+    const auto cold = publish_at(index, backend, branch, other, 576, SnapshotKind::Boundary);
+    index.pin_snapshot(cold);
+    require(!index.begin_snapshot_host_fill(cold) && index.snapshot(base).hits == 1,
+            "a cold prompt displaced a recently restored conversation");
+    index.unpin_snapshot(cold);
+
+    // Advance the clock by processing unrelated content. The cold prompt
+    // can now replace the older, shorter checkpoint.
+    const auto work = insert_sequence(index, backend, make_tokens(64 * 64, 42));
+    require(index.snapshot(base).hits == 0, "idle demand did not decay with work");
+    backup_snapshot(index, cold);
+    require(!index.valid(base), "the cold conversation could never enter the host tier");
+    index.release_path(work);
+    index.release_path(branch);
+    index.release_path(path);
+    index.check_invariants();
+}
+
+void test_idle_image_handoff() {
+    RecordingBackend backend;
+    auto config = small_config(4, 1);
+    config.host_image_limit = 1;
+    config.host_blocks = false;
+    PrefixCacheIndex index(config, backend);
+    const auto tokens = make_tokens(193, 24);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto publish = [&](unsigned at) {
+        return publish_at(index, backend, path, tokens, at, SnapshotKind::Endpoint);
+    };
+    const auto first = publish(129);
+    index.pin_snapshot(first);
+    require(!index.idle_victim().valid(), "a staged admission lost its source");
+    require_throws([&] { index.release_idle_image(first); }, "hand off a pinned image");
+    index.unpin_snapshot(first);
+    require(index.idle_victim() == first, "cancellation leaked a pin");
+    const auto page = index.snapshot(first).tail_device;
+    index.release_idle_image(first);
+    require(!index.valid(first) && !backend.live.contains(page),
+            "an unbacked idle endpoint must release its partial page");
+
+    const auto next = publish(130);
+    backup_snapshot(index, next);
+    const auto tail = index.snapshot(next).tail_device;
+    index.release_idle_image(next);
+    require(index.snapshot(next).host == CopyState::Resident &&
+                index.snapshot(next).device_slot == kNoId && backend.live.contains(tail),
+            "taking a backed state lost its device tail");
+    const auto last = publish(193);
+    require(index.idle_victim() == last, "state-only backup consumed an idle lane");
+    index.erase_snapshot(next);
+    require(!backend.live.contains(tail), "a device tail outlived its host image");
+    const auto ids = std::span<const TokenId>(tokens).subspan(128, 2);
+    require_throws([&] {
+        (void)index.restore_host_snapshot(path[1], 130, ids, SnapshotKind::Tap, 1, false, false);
+    }, "a state-only import must supply its partial page");
+    const auto restored_tail = backend.allocate();
+    const auto restored = index.restore_host_snapshot(path[1], 130, ids, SnapshotKind::Tap,
+                                                      1, false, false, restored_tail);
+    require(restored && index.snapshot(*restored).tail_device == restored_tail &&
+                index.snapshot(*restored).host_slabs.size() == config.image_slabs,
+            "restoring a host checkpoint duplicated its device tail");
+    index.check_invariants();
+    index.erase_snapshot(*restored);
+    require(!backend.live.contains(restored_tail), "a restored device tail leaked");
+    index.check_invariants();
+}
+
+void test_split_pressure() {
+    RecordingBackend backend;
+    auto config = small_config(8, 2);
+    config.host_image_limit = 2;
+    config.host_blocks = false;
+    PrefixCacheIndex index(config, backend);
+    const auto publish = [&](unsigned seed) {
+        const auto tokens = make_tokens(129, seed);
+        const auto path = insert_sequence(index, backend, tokens);
+        return publish_at(index, backend, path, tokens, 129, SnapshotKind::Endpoint);
+    };
+    const auto first = publish(1);
+    backup_snapshot(index, first);
+    const auto second = publish(2);
+    require(index.eager_backup(), "the second host slot should be usable");
+    backup_snapshot(index, second);
+    require(!index.eager_backup() && !index.spill_candidate(1.0).valid(),
+            "a redundant device copy does not require another host write");
+    const auto third = publish(3);
+    const auto fourth = publish(4);
+    require(index.valid(first) && index.valid(second) && index.valid(third) && index.valid(fourth),
+            "an eager backup displaced a unique state before both tiers filled");
+    require(!index.spill_candidate(0.0).valid() && !index.acquire_device_slot(0.0),
+            "a zero-value tap evicted an image or forced an unnecessary spill");
+    index.pin_snapshot(third);
+    require(!index.spill_candidate(1.0).valid(),
+            "equal replay value cannot pay for a blocking host write");
+    index.note_hit(fourth);
+    const auto candidate = index.spill_candidate(1.0);
+    require(candidate == fourth, "spill selected a pinned image");
+    auto slow = config.cost;
+    slow.d2h_bytes_per_second = 1000;
+    index.set_cost(slow);
+    require(!index.spill_candidate(1.0).valid(), "a slow host write costs more than replay");
+    index.set_cost(config.cost);
+    backup_snapshot(index, candidate);
+    const auto fifth = publish(5);
+    require(index.valid(third) && index.valid(fourth) && index.valid(fifth) &&
+                (index.valid(first) != index.valid(second)),
+            "spill must release exactly one state across the two tiers");
+    index.unpin_snapshot(third);
+    index.check_invariants();
+}
+
+void test_separate_host_capacities() {
+    RecordingBackend backend;
+    auto config = small_config(6, 3);
+    config.host_image_limit = 1;
+    PrefixCacheIndex index(config, backend);
+    const auto tokens = make_tokens(193, 91);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto first = publish_tap(index, path[0]);
+    const auto second = publish_tap(index, path[1]);
+    backup_node(index, path[0]);
+    backup_node(index, path[1]);
+    require(!index.begin_host_fill(path[2]), "a block borrowed an empty image slot");
+    index.pin_snapshot(first);
+    require(index.begin_snapshot_host_fill(first), "image cannot use its reserved space");
+    require(index.stats().host_images == 1 && index.stats().host_kv_slabs == 2,
+            "a pending image was charged against the block budget");
+    index.abort_snapshot_host_fill(first);
+    require(index.stats().host_images == 0 && index.stats().host_kv_slabs == 2,
+            "an aborted image changed the block budget or leaked a slot");
+    backup_snapshot(index, first);
+    index.note_hit(second);
+    index.pin_snapshot(second);
+    require(!index.begin_snapshot_host_fill(second), "a pinned image yielded its slot");
+    index.unpin_snapshot(first);
+    require(index.begin_snapshot_host_fill(second), "a reused image could not replace the first");
+    index.complete_snapshot_host_fill(second);
+    index.unpin_snapshot(second);
+    require(index.snapshot(first).host == CopyState::Absent &&
+                index.snapshot(second).host == CopyState::Resident,
+            "a replaced image stayed on the host");
+    require(!index.begin_host_fill(path[2]) &&
+                index.snapshot(second).host == CopyState::Resident,
+            "a block evicted an image without freeing KV");
+    require(!index.reserve_import(0, 2, 0) && !index.reserve_import(1, 1, 2) &&
+                index.snapshot(second).host == CopyState::Resident,
+            "an impossible import displaced live state");
+    index.check_invariants();
+
+    PrefixCacheIndex restored(config, backend);
+    const auto tail = std::span<const TokenId>(tokens).first(1);
+    require(restored.restore_host_snapshot({}, 1, tail, SnapshotKind::Tap, 0, false, false).has_value(),
+            "a short state did not fit");
+    require(!restored.restore_host_snapshot({}, 2, std::span<const TokenId>(tokens).first(2),
+                                             SnapshotKind::Tap, 0, false, false),
+            "a restore borrowed a second state slot");
+    require(!restored.reserve_import(3, 0, 0), "import borrowed KV beyond its cap");
+    restored.check_invariants();
+}
+
+void test_endpoint_anchor() {
+    const auto tokens = make_tokens(2048, 29);
+    const auto run = [&](bool enabled, std::uint32_t gain, bool spare, bool backup) {
+        RecordingBackend backend;
+        const auto slots = spare ? 3U : 2U;
+        auto config = small_config(64, slots);
+        config.endpoint_anchors = enabled;
+        PrefixCacheIndex index(config, backend);
+        const auto path = insert_sequence(index, backend, tokens);
+        const auto base = publish_at(index, backend, path, tokens, 1024, SnapshotKind::Boundary);
+        const auto end = publish_at(index, backend, path, tokens, 1024 + gain,
+                                    SnapshotKind::Endpoint);
+        if (backup) { backup_snapshot(index, end); }
+        index.note_hit(end);
+        const auto carried = index.supersede(end, Supersession::Endpoint);
+        const bool kept = enabled && gain == 1024 && (spare || backup);
+        require(index.snapshot(end).superseded != kept && !index.snapshot(base).superseded,
+                "only keep a useful endpoint with room for its successor");
+        require(carried.weight == 1 && !index.snapshot(end).hits &&
+                    !index.supersede(end, Supersession::Endpoint).weight,
+                "carry demand once even when the previous endpoint remains available");
+        require(index.stats().free_device_slots == slots - 2,
+                "keeping a resumed endpoint must not allocate a copy");
+        index.check_invariants();
+    };
+    run(true, 1023, true, true);
+    run(true, 1024, true, false);
+    run(true, 1024, false, false);
+    run(true, 1024, false, true);
+    run(false, 1024, true, true);
+}
+
 void test_hashes() {
     const auto tokens = make_tokens(256, 1);
     const auto a      = block_lookup_hashes(tokens, {});
@@ -153,6 +417,21 @@ void test_hashes() {
             "a token change must change its block hash and every later chained hash");
     const std::vector<std::uint64_t> extras{0, 7, 0, 0};
     const auto d = block_lookup_hashes(tokens, extras);
+    for (unsigned end = 0; end <= tokens.size(); ++end) {
+        auto parent = kRootLookupHash;
+        auto remaining = std::span(tokens).first(end);
+        unsigned next = 0;
+        while (remaining.size() >= kBlockTokens) {
+            parent = block_lookup_hash(parent, remaining.first(kBlockTokens), extras[next++]);
+            remaining = remaining.subspan(kBlockTokens);
+        }
+        require(prefix_lookup_hash(tokens, d, end, 99) == block_lookup_hash(parent, remaining, 99),
+                "a prepared prefix key must match a scan through its partial block");
+    }
+    require_throws([&] { (void)prefix_lookup_hash(tokens, d, tokens.size() + 1, 0); },
+                   "a prefix cannot run past the prepared tokens");
+    require_throws([&] { (void)prefix_lookup_hash(tokens, {}, kBlockTokens, 0); },
+                   "a complete block must have a prepared key");
     require(d[0] == a[0] && d[1] != a[1], "the extra key must change the block hash");
     require_throws([&] { (void)block_lookup_hashes(tokens, std::vector<std::uint64_t>{1}); },
                    "short extras");
@@ -180,6 +459,27 @@ void test_match_and_choice() {
             "device-resident candidate should need no restore");
     const AdmissionChoice choice = index.choose(match, static_cast<std::uint32_t>(tokens.size()));
     require(choice.candidate == 0U, "the deepest device-resident snapshot should be chosen");
+
+    require(match.candidates[0].evictable_on_path == 5 && match.candidates[1].evictable_on_path == 2,
+            "each candidate must count its own evictable path");
+    index.acquire_path(std::span(path).first(3));
+    const auto busy = index.match(tokens, hashes, {}, tokens.size());
+    require(busy.candidates[0].evictable_on_path == 2 && !busy.candidates[1].evictable_on_path,
+            "an active sibling already pins its shared pages");
+    index.release_path(std::span(path).first(3));
+
+    MatchResult costly = match;
+    costly.candidates[0].restore_bytes = std::uint64_t{1} << 40U;
+    require(index.choose(costly, tokens.size()).candidate == 1U,
+            "a shorter on-device path can beat a deeper restore");
+    require(!index.choose(costly, tokens.size(), 128).candidate,
+            "a pinned graft must not pay to restore the same frontier");
+    require(index.choose(costly, tokens.size(), 192, false).candidate == 0U,
+            "when the graft alone cannot fit, use the feasible restore beyond it");
+    costly.candidates[1].restore_bytes = std::uint64_t{1} << 41U;
+    require(!index.choose(costly, tokens.size()).candidate &&
+                index.choose(costly, tokens.size(), 0, false).candidate == 0U,
+            "replay competes only when it fits");
 
     // A prompt that ends exactly at the tap frontier cannot use it (at least one token prefills).
     const MatchResult exact = index.match(tokens, hashes, {}, 320);
@@ -561,6 +861,32 @@ void test_live_import() {
     index.check_invariants();
 }
 
+void test_host_state_device_tail() {
+    RecordingBackend backend;
+    auto config = small_config(4, 1);
+    config.host_image_limit = 1;
+    config.host_blocks = false;
+    PrefixCacheIndex index(config, backend);
+    const auto tokens = make_tokens(130, 113);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto end = publish_at(index, backend, path, tokens, 129, SnapshotKind::Endpoint);
+    backup_snapshot(index, end);
+    const auto slot = index.acquire_device_slot();
+    require(slot.has_value() && index.snapshot(end).device_slot == kNoId,
+            "a host state should release its device slot");
+    Session session;
+    session.capture(index, end, std::array{end}, tokens);
+    std::vector<std::uint32_t> slabs;
+    std::vector<BranchRecord::DevicePart> parts;
+    const auto record = BranchRecord::collect(index, session, slabs, 4, parts);
+    require(record.tokens == tokens && parts.size() == 3 && slabs.size() == 7 &&
+                parts.back().offset == 6 && parts.back().block == index.snapshot(end).tail_device &&
+                slabs[2] != kNoId && slabs.back() == kNoId,
+            "a state-only host backup must export the device tail after its state");
+    index.release_device_slot(*slot);
+    index.check_invariants();
+}
+
 void test_session_view() {
     RecordingBackend backend;
     PrefixCacheIndex index(small_config(0, 2), backend);
@@ -619,7 +945,9 @@ void test_session_view() {
 // fresh index rebuilt from it matches the same prompts through host-only blocks.
 void test_persistence_roundtrip() {
     RecordingBackend backend;
-    PrefixCacheIndex source(small_config(64, 2), backend);
+    auto config = small_config(64, 2);
+    config.recency_eviction = true;
+    PrefixCacheIndex source(config, backend);
     const auto tokens = make_tokens(64 * 3, 40);
     const auto path   = insert_sequence(source, backend, tokens);
     for (const NodeRef node : path) { backup_node(source, node); }
@@ -646,11 +974,14 @@ void test_persistence_roundtrip() {
 
     std::vector<NodeRef> nodes;
     std::vector<SnapshotRef> snapshots;
+    source.note_hit(backed);
     source.collect_persistable(nodes, snapshots);
+    require(snapshots.size() == 2 && snapshots.back() == backed,
+            "a late restore must survive restart as the newest saved state");
     require(nodes.size() == 3 && snapshots.size() == 2,
             "only Host-backed snapshots and their paths are persistable");
 
-    PrefixCacheIndex restored(small_config(64, 2), backend);
+    PrefixCacheIndex restored(config, backend);
     std::vector<std::pair<NodeRef, NodeRef>> mapping;
     const auto mapped = [&](NodeRef ref) {
         for (const auto& [from, to] : mapping) {
@@ -888,6 +1219,31 @@ void test_supersession() {
 // Without a Host tier a slot's owner is lost when the slot is taken, so value decides (§9.2): a
 // short request's snapshot must not push out the one a long conversation resumes from, and a
 // snapshot worth less than every owner takes no slot.
+void test_rebuild_cost() {
+    for (bool rebuild : {false, true}) {
+        RecordingBackend backend;
+        auto config = small_config(0, 2);
+        config.value_aware_demote = rebuild;
+        PrefixCacheIndex index(config, backend);
+        const auto a = make_tokens(65, 1), b = make_tokens(64, 2);
+        const auto path_a = insert_sequence(index, backend, a);
+        const auto path_b = insert_sequence(index, backend, b);
+        const auto longer = publish_at(index, backend, path_a, a, 65, SnapshotKind::Endpoint);
+        const auto shorter = publish_at(index, backend, path_b, b, 64, SnapshotKind::Endpoint);
+        // An extra token costs another page. It increases replay time but
+        // lowers the saved time per byte.
+        require((index.estimate_priority(0, 65, true) > index.estimate_priority(0, 64, false)) == rebuild,
+                "claim and victim must use the same units");
+        const auto slot = index.acquire_device_slot();
+        require(slot && index.valid(longer) == rebuild && index.valid(shorter) != rebuild,
+                "the rebuild policy protects the more expensive tail");
+        index.release_device_slot(*slot);
+        index.release_path(path_a);
+        index.release_path(path_b);
+        index.check_invariants();
+    }
+}
+
 void test_unbacked_slot_values() {
     RecordingBackend backend;
     PrefixCacheIndex index(small_config(0, 2), backend);
@@ -1076,6 +1432,93 @@ void test_exact_retry() {
         require(!hit(true), "a recycled snapshot cannot inherit sampling eligibility");
         index.release_path(path);
     }
+}
+
+void test_shared_grid() {
+    BranchHistory history;
+    const auto request = [&](std::string_view owner, PrefixGrid grid, unsigned edit = 0,
+                             unsigned from = 0, unsigned observed = 0) {
+        grid.identify(owner);
+        unsigned cursor = 0;
+        return history.predict(observed, from, 4096,
+            [&](unsigned at) {
+                require(at >= cursor, "compute the prefix keys in a single forward pass");
+                cursor = at;
+                return at + (edit && at > edit ? 1U : 0U);
+            },
+            [&](unsigned at, double votes) -> BranchHistory::Candidate {
+                return {at, (at - from) * votes};
+            }, grid);
+    };
+    const PrefixGrid fine{{512, 1024, 1536, 2048, 2560, 3072, 3584, 4096}};
+    const PrefixGrid coarse{{1024, 2048, 3072}};
+    require(!request("a", fine) && !request("a", coarse),
+            "one session cannot earn a shared checkpoint by retrying");
+    require(request("b", coarse, 2300) == 2048,
+            "pick the deepest common grid point preceding the edit");
+    require(!request("a", coarse, 0, 2048), "a covered grid point earns no split");
+    require(!request("c", {}), "a request without the grid cannot spend a grid slot");
+    history.clear();
+    require(!request("", fine) && request("", coarse) == 3072,
+            "independent anonymous requests can agree across two strides");
+    require(request("b", fine, 0, 0, 1457) == 1457,
+            "a precise observed divergence takes priority over grid demand");
+    require(request("a", fine) == 1457, "the grid must not erase a learned divergence");
+    history.clear();
+    require(!request("a", coarse), "clear grid demand with the branch history");
+    for (unsigned i = 0; i < 40; ++i) { (void)request("", {}); }
+    require(!request("b", coarse), "old grid proposals expire even without grid traffic");
+}
+
+void test_message_spacing() {
+    const TapHint turns[] = {{1024}, {2048}, {4096}, {5900}, {6144}, {7168}, {7800}};
+    TapPlannerConfig config{.max_new_taps = 3, .message_spacing = 1024, .message_limit = 4};
+    const auto plan = plan_taps(8192, 0, turns, {}, {}, config);
+    require(plan.size() == 3 && plan[0].position == 4096 && plan[1].position == 7168 &&
+                plan[0].placement == TapPlacement::Exact && !plan[0].boundary &&
+                plan[1].placement == TapPlacement::Exact && !plan[1].boundary,
+            "double the gap walking back from each selected message");
+    config.message_spacing = 0;
+    const TapExclusion media[] = {{7140, 7200}};
+    const std::uint32_t resident[] = {6144};
+    const auto after = plan_taps(8192, 4000, turns, resident, media, config);
+    require(after.size() == 3 && after[0].position == 5900 && after[1].position == 7800,
+            "zero considers the latest four turns without duplicating media or a retained state");
+    MessageGrid grid{UINT32_MAX, 1ULL << 31};
+    require(grid.take(1024) && !grid.take(1), "doubling a long message gap must not wrap");
+}
+
+void test_progress_points() {
+    TapPlannerConfig config{.max_new_taps = 2, .progress_tokens = 1024};
+    const std::array<TapExclusion, 1> media{{{2000, 2500}}};
+    const auto plan = plan_taps(8192, 900, {}, {}, media, config);
+    require(plan.size() == 2 && plan[0].position == 1024 && plan[1].position == 3072 &&
+                plan[0].placement == TapPlacement::Exact && plan[1].placement == TapPlacement::Exact &&
+                !plan[0].boundary && !plan[1].boundary,
+            "keep the first affordable private progress checkpoints after a resume");
+    const std::array<TapHint, 1> explicit_tap{{{3050, TapHintKind::Explicit}}};
+    const auto near_cut = plan_taps(4096, 2017, explicit_tap, {}, {}, config);
+    require(near_cut.size() == 2 && near_cut[0].position == 3050 &&
+                near_cut[1].placement == TapPlacement::Flexible,
+            "progress must not duplicate a nearby named checkpoint or resume");
+    config.max_new_taps = 8;
+    config.message_spacing = 512;
+    config.message_limit = 4;
+    config.history_limit = 1;
+    const TapHint mix[] = {{512, TapHintKind::Explicit}, {4096}, {6144}};
+    const auto bounded = plan_taps(8192, 0, mix, {}, {}, config);
+    require(bounded.size() == 3 && bounded[0].position == 512 && bounded[1].position == 6144 &&
+                bounded[2].position == 8191, "messages and intervals share one private budget");
+    config.history_limit = 0;
+    const auto none = plan_taps(8192, 0, mix, {}, {}, config);
+    require(none.size() == 2 && none[0].position == 512 && none[1].position == 8191,
+            "zero keeps an explicit marker and the prompt tail without automatic history");
+    unsigned hits = 0;
+    progress_points(UINT32_MAX - 260, UINT32_MAX, 256, [&](auto at) {
+        require(at == UINT32_MAX - 255, "absolute progress overflow");
+        return ++hits < 2;
+    });
+    require(hits == 1, "stop at the end of the token space");
 }
 
 void test_branch_history() {
@@ -1295,6 +1738,212 @@ void test_hits_expire() {
             index.check_invariants();
         }
     }
+}
+
+void test_recency_eviction() {
+    for (const bool host : {false, true}) {
+        RecordingBackend backend;
+        auto config = small_config(host ? 8 : 0, host ? 3 : 2);
+        config.recency_eviction = true;
+        PrefixCacheIndex index(config, backend);
+        const auto first  = insert_sequence(index, backend, make_tokens(128, 1));
+        const auto second = insert_sequence(index, backend, make_tokens(128, 2));
+        const auto a = publish_tap(index, first.back());
+        const auto b = publish_tap(index, second.back());
+        if (host) {
+            backup_snapshot(index, a);
+            backup_snapshot(index, b);
+        }
+        for (int i = 0; i < 10; ++i) { index.note_hit(b); }
+        index.note_hit(a);
+        index.publish_session("agent", 1, b, {});
+        if (host) {
+            const auto third = insert_sequence(index, backend, make_tokens(64, 3));
+            const auto c = publish_tap(index, third.back());
+            backup_snapshot(index, c);
+            require(index.snapshot(a).host == CopyState::Resident &&
+                        index.snapshot(b).host == CopyState::Absent,
+                    "the last restore determines which host copy stays");
+            const auto slot = index.acquire_device_slot();
+            require(slot && index.valid(b) && index.snapshot(a).device_slot == kNoId,
+                    "device pressure drops a redundant copy before the last copy");
+            index.release_device_slot(*slot);
+            index.release_path(third);
+        } else {
+            const auto slot = index.acquire_device_slot(index.estimate_priority(0, 64, false, {}));
+            require(slot && index.valid(a) && !index.valid(b),
+                    "the latest restore outranks prior demand, a name and publication order");
+            index.release_device_slot(*slot);
+        }
+        index.release_path(first);
+        index.release_path(second);
+        index.check_invariants();
+    }
+}
+
+void test_rolling_demand() {
+    RecordingBackend backend;
+    PrefixCacheIndex index(small_config(0, 5), backend);
+    const auto tokens = make_tokens(256, 91);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto root = publish_tap(index, path[0]);
+    const auto exact = publish_tap(index, path[1]);
+    const auto deeper = publish_tap(index, path[2]);
+    for (int i = 0; i < 4; ++i) { index.note_hit(root); }
+    index.note_hit(exact);
+    for (int i = 0; i < 9; ++i) { index.note_hit(deeper); }
+    index.publish_session("one", 1, root, {});
+    require(index.rolling_heat(exact, "two").weight == 1,
+            "a different owner cannot inherit a named ancestor's demand");
+    const auto credit = index.rolling_heat(exact, "one");
+    require(credit.weight == 4, "only exact ancestors count and one request counts once");
+    const auto slot = index.acquire_device_slot();
+    const auto next = index.publish_snapshot(path[3], 256, {}, std::nullopt, *slot,
+                                             SnapshotKind::Endpoint, credit);
+    require(next.created && index.snapshot(next.snapshot).hits == 4 &&
+                index.snapshot(root).hits == 4 && index.snapshot(exact).hits == 1,
+            "a rolling extension keeps the strongest demand without touching the old path");
+    const auto other = insert_sequence(index, backend, make_tokens(128, 99));
+    const auto unrelated = publish_tap(index, other[1]);
+    require(!index.rolling_heat(unrelated, "one").weight, "a different token path inherits no demand");
+    index.release_path(other);
+    index.release_path(path);
+    index.check_invariants();
+}
+
+void test_cancelled_progress() {
+    RecordingBackend backend;
+    PrefixCacheIndex index(small_config(0, 1), backend);
+    const auto tokens = make_tokens(192, 7);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto tap = publish_tap(index, path[1]);
+    const std::span taps(&tap, 1);
+    require(!index.kept_progress({}, 64, 192) && !index.kept_progress(taps, 128, 192),
+            "an existing match or the resumed frontier cannot salvage new work");
+    require(index.kept_progress(taps, 64, 192), "a surviving prefill tap salvages a cancelled request");
+    index.supersede(tap, Supersession::NextTap);
+    require(index.kept_progress(taps, 64, 192), "a superseded but readable tap still serves a retry");
+    const auto endpoint = publish_at(index, backend, path, tokens, 171, SnapshotKind::Endpoint);
+    require(!index.kept_progress(taps, 64, 192), "a recycled slot must not credit another request");
+    require(index.kept_progress(std::span(&endpoint, 1), 128, 192),
+            "a newly published endpoint keeps progress inside a block");
+    require(!index.kept_progress(std::span(&endpoint, 1), 128, 171) &&
+                index.kept_progress(std::span(&endpoint, 1), 128, 0),
+            "an exact prompt retry needs final hidden state, an extension does not");
+    const auto full = publish_at(index, backend, path, tokens, 192, SnapshotKind::Tap, true);
+    require(index.kept_progress(std::span(&full, 1), 128, 192),
+            "a complete prompt with final hidden state can be retried");
+    index.release_path(path);
+    index.check_invariants();
+}
+
+void test_edited_session_pressure() {
+    enum class Turn { Edit, Short, Same, Shared, Late, Expired, Return, Disabled };
+    for (const auto turn : {Turn::Edit, Turn::Short, Turn::Same, Turn::Shared, Turn::Late,
+                            Turn::Expired, Turn::Return, Turn::Disabled}) {
+        RecordingBackend backend;
+        auto config = small_config(0, 3);
+        config.release_diverged_checkpoints = turn != Turn::Disabled;
+        PrefixCacheIndex index(config, backend);
+        auto before = make_tokens(128, 1);
+        auto after = before;
+        after[turn == Turn::Same ? 108 : 88] += 1;
+        const auto spare = insert_sequence(index, backend, make_tokens(128, 3));
+        const auto a = insert_sequence(index, backend, before);
+        const auto b = insert_sequence(index, backend, after);
+        const auto cold = publish_at(index, backend, spare, make_tokens(128, 3), 100, SnapshotKind::Endpoint);
+        const auto old = publish_at(index, backend, a, before, 100, SnapshotKind::Endpoint);
+        const auto next = publish_at(index, backend, b, after, 120, SnapshotKind::Endpoint);
+        index.note_hit(old);
+        index.publish_session("one", 3, old, {}, a, before, 96);
+        if (turn == Turn::Shared) { index.publish_session("two", 4, old, {}, a, before, 96); }
+        if (turn == Turn::Expired) {
+            for (int i = 0; i < 8; ++i) { index.admitted(); }
+        }
+        index.publish_session("one", turn == Turn::Late ? 2 : 5, next, {}, b, after,
+                              turn == Turn::Short ? 90 : 118);
+        require(index.valid(old), "an edit alone cannot free the old endpoint");
+        if (turn == Turn::Return) { index.note_hit(old); }
+        const auto slot = index.acquire_device_slot();
+        require(slot && index.valid(old) != (turn == Turn::Edit) &&
+                    (turn != Turn::Edit || (index.valid(cold) && index.valid(next))),
+                "only a newer exclusive edit can release a hot endpoint");
+        index.release_device_slot(*slot);
+        index.release_path(spare);
+        index.release_path(a);
+        index.release_path(b);
+        index.check_invariants();
+    }
+}
+
+void test_named_sessions() {
+    // Equal value and no hits. A named endpoint outlives a newer anonymous
+    // one, until it moves to another branch or its last completion expires.
+    for (const bool expired : {false, true}) {
+        RecordingBackend backend;
+        PrefixCacheIndex index(small_config(0, 2), backend);
+        const auto first = insert_sequence(index, backend, make_tokens(128, 1));
+        const auto second = insert_sequence(index, backend, make_tokens(128, 2));
+        const auto a = publish_tap(index, first.back());
+        const auto b = publish_tap(index, second.back());
+        index.publish_session("agent", 9, {}, std::span(&a, 1));
+        index.publish_session("agent", 8, b, {}); // a late result
+        require(!index.snapshot(a).hits, "a name must not count as a restore");
+        for (int i = 0; i < (expired ? 8 : 7); ++i) { index.admitted(); }
+        const auto slot = index.acquire_device_slot();
+        require(slot && index.valid(a) != expired && index.valid(b) == expired,
+                "live session protection must expire even when no new image fits");
+        index.release_device_slot(*slot);
+        index.release_path(first);
+        index.release_path(second);
+        index.check_invariants();
+    }
+    RecordingBackend backend;
+    PrefixCacheIndex index(small_config(0, 3), backend);
+    const auto tokens = make_tokens(128, 7);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto a = publish_at(index, backend, path, tokens, 64, SnapshotKind::Endpoint);
+    const auto b = publish_at(index, backend, path, tokens, 128, SnapshotKind::Endpoint);
+    const std::string other("A\0B", 3);
+    index.publish_session("A", 10, a, {});
+    index.publish_session(other, 11, a, {});
+    index.supersede(a, Supersession::Endpoint, "A", 12);
+    require(!index.snapshot(a).superseded, "a different owner still needs the branch");
+    index.publish_session(other, 13, b, {});
+    index.supersede(a, Supersession::Endpoint, "A", 9);
+    require(!index.snapshot(a).superseded, "a late completion cannot displace its successor");
+    index.supersede(a, Supersession::Endpoint, "A", 12);
+    require(index.snapshot(a).superseded, "the last owner can move past its own endpoint");
+    index.publish_session(other, 15, {}, {});
+    index.publish_session(other, 14, b, {});
+    index.supersede(b, Supersession::Endpoint);
+    require(index.snapshot(b).superseded, "a turn without a snapshot fences a late completion");
+    index.release_path(path);
+    index.check_invariants();
+
+    // With only one slot the same owner must be able to advance during
+    // prefill. Otherwise a cheaper successor cannot displace its own base.
+    PrefixCacheIndex single(small_config(0, 1), backend);
+    const auto only = insert_sequence(single, backend, tokens);
+    const auto base = publish_at(single, backend, only, tokens, 64, SnapshotKind::Endpoint);
+    single.publish_session("agent", 1, base, {});
+    single.supersede(base, Supersession::Resumed, "agent", 2);
+    const auto available = single.acquire_device_slot(0.0);
+    require(available && !single.valid(base), "one device slot must be able to move forward");
+    single.release_device_slot(*available);
+    single.release_path(only);
+    single.check_invariants();
+
+    SessionHistory history;
+    SessionTarget oldest, newest, late;
+    history.publish("first", 2, oldest);
+    for (std::size_t i = 0; i < SessionHistory::kCapacity; ++i) {
+        newest.reset();
+        history.publish(std::to_string(i), i + 3, newest);
+    }
+    history.publish("first", 1, late);
+    require(!late && !history.live(oldest, 8) && history.live(newest, 8),
+            "metadata replacement must fence delayed completions without holding the image");
 }
 
 // A conversation is resumed once per turn, and each turn publishes new snapshots: they carry the
@@ -2244,6 +2893,17 @@ void test_restore_plan() {
         return out;
     };
 
+    auto split = config;
+    split.host_slabs = 23;
+    split.host_image_limit = 1;
+    const auto one_state = plan_host_restore(parents, snapshots, 23, split);
+    require(std::count(one_state.snapshots.begin(), one_state.snapshots.end(), true) == 1 &&
+                one_state.snapshots[1], "the restore plan exceeded its state limit");
+    split.host_image_limit = 5;
+    const auto few_blocks = plan_host_restore(parents, snapshots, 23, split);
+    require(few_blocks.slabs == 6 && few_blocks.snapshots[2],
+            "the restore plan exceeded its separate KV limit");
+
     const HostRestorePlan all = plan_host_restore(parents, snapshots, 23, config);
     require(all.slabs == 23 && chosen_blocks(all).size() == parents.size() &&
                 std::all_of(all.snapshots.begin(), all.snapshots.end(), [](bool b) { return b; }),
@@ -2287,6 +2947,12 @@ void test_restore_plan() {
     require(!used.snapshots[0] && used.snapshots[1] && !used.blocks[0] && used.blocks[1],
             "the more used of two equal snapshots must be kept");
 
+    auto recent = config;
+    recent.recency_eviction = true;
+    const auto latest = plan_host_restore(parents, snapshots, 12, recent);
+    require(latest.snapshots == std::vector<bool>({false, false, true}) && latest.slabs == 6,
+            "a smaller cache restores the latest state before an older popular one");
+
     require_throws([&] { (void)plan_host_restore(std::vector<std::int32_t>{0}, {}, 8, config); },
                    "a block that is its own parent must be rejected");
 }
@@ -2295,6 +2961,12 @@ void test_restore_plan() {
 
 int main() {
     try {
+        test_history_limits();
+        test_idle_image_handoff();
+        test_idle_restore_under_pressure();
+        test_split_pressure();
+        test_separate_host_capacities();
+        test_endpoint_anchor();
         test_hashes();
         test_match_and_choice();
         test_collisions_and_tails();
@@ -2306,6 +2978,7 @@ int main() {
         test_lineage_under_pressure();
         test_questions_about_one_document();
         test_write_through_keeps_superseded_tap();
+        test_rebuild_cost();
         test_unbacked_slot_values();
         test_refusals_age_owners();
         test_host_write_admission();
@@ -2313,14 +2986,23 @@ int main() {
         test_shared_endpoint();
         test_unshared_boundary();
         test_exact_retry();
+        test_shared_grid();
+        test_message_spacing();
+        test_progress_points();
         test_branch_history();
         test_divergence();
         test_hits_expire();
+        test_recency_eviction();
+        test_rolling_demand();
+        test_cancelled_progress();
+        test_edited_session_pressure();
+        test_named_sessions();
         test_lineage_hits();
         test_host_only_reattach();
         test_tail_device_fill();
         test_snapshot_pin_holds_anchor_path();
         test_session_view();
+        test_host_state_device_tail();
         test_live_import();
         test_persistence_roundtrip();
         test_restore_plan();

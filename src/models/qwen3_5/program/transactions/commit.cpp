@@ -991,7 +991,7 @@ AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
              (request.lifecycle == Lifecycle::Prefilling && request.prefill &&
               state.text_kv_valid == request.prefill->cursor)) &&
             !state.state.fork_pending;
-        if (!hybrid_finish_lane(state, request, lane, consistent)) { return out; }
+        if (!hybrid_finish_lane(state, request, lane, consistent, &out)) { return out; }
         invalidate_lane(lane);
         advance_resource_revision();
         out.status = runtime::ConsumeStatus::Consumed;
@@ -1129,7 +1129,7 @@ ProgramImpl::fail_all_cleanup(ProgramCleanup cleanup) noexcept {
                 for (auto ref : hybrid_->index().live_snapshots()) { spill_branch(ref); }
             } catch (...) {}
         }
-        hybrid_sessions_.fill({});
+        for (auto& session : hybrid_sessions_) { session = {}; }
         hybrid_disk_paused_ = true;
         hybrid_->clear();
         hybrid_disk_paused_ = false;

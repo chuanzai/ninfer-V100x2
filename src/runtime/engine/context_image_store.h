@@ -41,6 +41,7 @@
 #include "runtime/prefix_cache/cost.h"
 #include "runtime/prefix_cache/prefix_tree.h"
 #include "runtime/prefix_cache/retention.h"
+#include "runtime/prefix_cache/session_history.h"
 #include "runtime/prefix_cache/tap_planner.h"
 
 #include <algorithm>
@@ -207,6 +208,15 @@ struct PositionOnlyImageHeader {
 enum class ImageAdmission { BestEffort, Required };
 
 struct ContextImageStoreOptions {
+    std::optional<std::uint32_t> image_limit;
+    bool rolling_retention = false;
+    bool recency_eviction = false;
+    bool value_aware_demote = false;
+    bool release_diverged_checkpoints = false;
+    bool endpoint_anchors = true;
+    std::uint32_t progress_tokens = 0;
+    std::optional<std::uint32_t> message_spacing;
+    std::optional<std::uint32_t> history_limit;
     // Host pages the images may hold, rounded down to whole pages; zero disables the store.
     std::uint64_t host_budget = 0;
     // Of those, the pages pin_reserve() pins at startup, and that pin_behind()'s thread pins back
@@ -269,6 +279,15 @@ context_image_store_options(const ContextCacheOptions& cache, std::uint64_t host
                             const DeviceContext& device, const DiagnosticObserver& diagnostics,
                             std::function<std::uint64_t(std::uint32_t)> stable_bytes) {
     ContextImageStoreOptions out;
+    if (cache.host_limits) { out.image_limit = cache.host_limits->images; }
+    out.rolling_retention = cache.rolling_retention;
+    out.recency_eviction = cache.recency_eviction;
+    out.value_aware_demote = cache.value_aware_demote;
+    out.release_diverged_checkpoints = cache.release_diverged_checkpoints;
+    out.endpoint_anchors = cache.endpoint_anchors;
+    out.progress_tokens = cache.progress_anchor_tokens.value_or(0U);
+    out.message_spacing = cache.long_anchor_min_spacing_tokens;
+    out.history_limit = cache.max_long_anchors_per_continuation;
     out.host_budget  = host_budget;
     out.host_reserve = host_reserve;
     out.stable_bytes = std::move(stable_bytes);
@@ -401,6 +420,9 @@ public:
     struct Lineage {
         std::vector<std::weak_ptr<std::byte>> pages;
         Votes votes;
+        prefix_cache::ReuseHeat rolling;
+        std::uint32_t rolling_from = 0;
+        std::uint64_t rolling_window = 1;
     };
 
     // The codec's identity of an image's state (ContextImageIdentity), or none.
@@ -466,6 +488,8 @@ public:
         std::uint64_t bytes     = 0;
         std::uint64_t last_used = 0;
         prefix_cache::ReuseHeat reuse;
+        prefix_cache::SessionTarget session;
+        std::uint64_t publisher = 0; // request that saved this image, never persisted
         std::shared_ptr<Anchor> anchor;
         Votes ancestors;
     };
@@ -476,7 +500,16 @@ public:
     void configure(const ContextImageStoreOptions& options, std::string profile,
                    std::function<std::uint64_t(std::uint32_t)> image_bytes,
                    std::function<void()> sync) {
-        host_budget_  = options.host_budget / kPageBytes * kPageBytes;
+        rolling_ = options.rolling_retention;
+        recency_ = options.recency_eviction;
+        rebuild_ = options.value_aware_demote;
+        release_diverged_ = options.release_diverged_checkpoints;
+        endpoint_anchors_ = options.endpoint_anchors;
+        progress_ = options.progress_tokens;
+        message_spacing_ = options.message_spacing;
+        history_limit_ = options.history_limit;
+        image_limit_ = options.image_limit;
+        host_budget_ = image_limit_ == 0U ? 0U : options.host_budget / kPageBytes * kPageBytes;
         host_reserve_ = std::min(options.host_reserve / kPageBytes * kPageBytes, host_budget_);
         pinnable_     = options.pinnable;
         profile_      = std::move(profile);
@@ -571,7 +604,7 @@ public:
     // this request alone, but its prompt checkpoint can still serve another continuation.
     [[nodiscard]] bool keep_branch_base(std::uint32_t resumed, std::uint32_t stored,
                                         bool disposable, bool at_anchor) const {
-        return enabled() && resumed > stored && (!disposable || at_anchor);
+        return enabled() && resumed > stored && (at_anchor || (endpoint_anchors_ && !disposable));
     }
 
     // An unequal media identity ends the common prefix at its first token,
@@ -600,38 +633,90 @@ public:
         return at;
     }
 
-    void clear_history() noexcept { branches_.clear(); }
+    void clear_history() noexcept {
+        branches_.clear();
+        sessions_ = {};
+    }
 
-    // Visit positions in order. Extend the hash by whole blocks and bind
-    // media and execution identity before considering the partial block.
+    void admitted() noexcept { sessions_.admitted(); }
+
+    void publish_session(std::string_view key, std::uint64_t order,
+                         prefix_cache::SessionTarget& target, bool retained = true,
+                         std::span<const TokenId> tokens = {},
+                         std::span<const std::uint64_t> hashes = {},
+                         std::uint32_t prompt = 0, std::uint64_t trailing_extra = 0) noexcept {
+        try {
+            if (!release_diverged_ || !retained || tokens.empty()) {
+                sessions_.publish(key, order, retained ? &target : nullptr);
+                return;
+            }
+            // Only the generated suffix can extend past the prepared block index.
+            const auto fingerprint = [&](std::uint32_t at) {
+                namespace pc = prefix_cache;
+                const auto n = std::min<std::size_t>(at / pc::kBlockTokens, hashes.size());
+                auto hash = n ? hashes[n - 1] : pc::kRootLookupHash;
+                auto tail = tokens.subspan(n * pc::kBlockTokens, at - n * pc::kBlockTokens);
+                while (tail.size() >= pc::kBlockTokens) {
+                    hash = pc::block_lookup_hash(hash, tail.first(pc::kBlockTokens), trailing_extra);
+                    tail = tail.subspan(pc::kBlockTokens);
+                }
+                return pc::block_lookup_hash(hash, tail, 0);
+            };
+            const auto at = static_cast<std::uint32_t>(tokens.size());
+            sessions_.publish_edit(key, order, &target, std::min(prompt, at), at, fingerprint);
+        } catch (const std::bad_alloc&) {
+            // A completed request does not depend on retaining its key.
+        }
+    }
+
+    template<class Slot>
+    [[nodiscard]] bool colder_slot(const Slot& a, const Slot& b, std::size_t slots) const {
+        const bool old_a = sessions_.diverged(a.session, slots);
+        const bool old_b = sessions_.diverged(b.session, slots);
+        if (old_a != old_b) {
+            // An edit reduces priority under pressure only. An unused slot
+            // can still accept this request without destroying any state.
+            const auto empty = [](const Slot& s) { return s.fed.empty() && s.anchor.empty(); };
+            return old_a ? !empty(b) : empty(a);
+        }
+        if (recency_) { return a.last_used < b.last_used; }
+        const bool left = sessions_.live(a.session, slots), right = sessions_.live(b.session, slots);
+        if (left != right) { return !left; }
+        if (rebuild_) {
+            const auto frontier = [](const Slot& s) {
+                return s.disposable ? s.anchor.size() : std::max(s.fed.size(), s.anchor.size());
+            };
+            if (frontier(a) != frontier(b)) { return frontier(a) < frontier(b); }
+        }
+        return a.last_used < b.last_used;
+    }
+
+    // Visit media in order. Reuse the frontend index for full blocks and
+    // include any media inside the partial block in the prediction.
     [[nodiscard]] std::uint32_t remember_departure(
-        std::span<const TokenId> tokens, std::span<const ContextMediaMark> media,
-        ContextImageIdentity identity, std::uint32_t observed, std::uint32_t from,
+        std::span<const TokenId> tokens, std::span<const std::uint64_t> hashes,
+        std::span<const ContextMediaMark> media, ContextImageIdentity identity, std::uint32_t observed, std::uint32_t from,
         std::uint32_t end, std::uint32_t minimum, std::uint32_t grid,
-        std::span<const std::uint32_t> kept, const Lineage& lineage) {
+        std::span<const std::uint32_t> kept, const Lineage& lineage,
+        const prefix_cache::PrefixGrid& proposals = {}) {
         namespace pc = prefix_cache;
         if (!enabled() || from >= end || end > tokens.size()) { return observed; }
-        std::uint64_t hash = pc::kRootLookupHash ^ identity[0];
-        std::uint64_t extra = identity[1];
-        std::size_t done = 0, item = 0;
+        std::uint64_t extra = pc::block_lookup_hash(identity[0], {}, identity[1]);
+        std::size_t item = 0;
         const auto key = [&](std::uint32_t at) {
-            while (done + pc::kBlockTokens <= at) {
-                hash = pc::block_lookup_hash(hash, tokens.subspan(done, pc::kBlockTokens), 0);
-                done += pc::kBlockTokens;
-            }
             while (item < media.size() && media[item].begin < at) {
                 const auto& m = media[item++];
                 extra = pc::block_lookup_hash(extra, {}, m.key);
                 extra = pc::block_lookup_hash(extra, {}, (std::uint64_t{m.begin} << 32) | m.count);
             }
-            return pc::block_lookup_hash(hash, tokens.subspan(done, at - done), extra);
+            return pc::prefix_lookup_hash(tokens, hashes, at, extra);
         };
         const auto value = [&](std::uint32_t at, double votes) -> pc::BranchHistory::Candidate {
             const auto cut = predicted_departure(at, from, end, minimum, grid, media, kept);
             if (!cut) { return {}; }
             return {at, savings_after_resume(cut, from, &lineage) * votes};
         };
-        const auto predicted = branches_.predict(observed, from, end, key, value);
+        const auto predicted = branches_.predict(observed, from, end, key, value, proposals);
         return predicted ? predicted : observed;
     }
 
@@ -698,14 +783,63 @@ public:
         }
     }
 
+    // Explicit spacing replaces the single automatic last-message point.
+    // Only the shared grid can then spend the message budget.
+    [[nodiscard]] bool automatic_message_checkpoint() const {
+        return history_limit_ != 0U && !message_spacing_;
+    }
+
     // A prompt call can span many chunks, and a tail executor may omit rows unless
     // it knows its next checkpoint in advance. Choose existing chunk ends before the
     // first call. For offloaded experts stay on whole steps to avoid extra transfers.
     // Charge each additional private state against the space left by the full image.
     void plan_branch_steps(std::uint32_t from, std::uint32_t end, std::uint32_t step,
                            std::vector<std::uint32_t>& planned,
-                           std::span<const ContextMediaMark> media) const {
-        if (!enabled() || !stable_bytes_ || !step || from >= end) { return; }
+                           std::span<const ContextMediaMark> media,
+                           std::uint32_t fixed_chunk = 0,
+                           std::span<const prefix_cache::TapHint> hints = {},
+                           std::uint32_t prompt_tokens = 0, bool message_reserved = false) const {
+        if (!enabled() || !step || from >= end) { return; }
+        // The last message checkpoint can move when another request publishes
+        // a better resume point. Reserve its place across that replan.
+        auto remaining = history_limit_.value_or(UINT32_MAX);
+        if (remaining <= message_reserved) { return; }
+        remaining -= message_reserved;
+        if (progress_ || (message_spacing_ && !hints.empty())) {
+            const auto prior_count = planned.size();
+            // Reserve the endpoint first. Account for the private bytes of
+            // each additional image. Some executors cannot share any pages.
+            const auto whole = page_rounded(image_bytes_(end));
+            auto left = host_budget_ - std::min(host_budget_, whole);
+            const auto offer = [&](std::uint32_t at) {
+                if (at <= from || at >= end) { return true; }
+                if (!remaining || !left) { return false; }
+                if ((fixed_chunk && at % fixed_chunk) || end - at < MessageCheckpoint::kSeparation ||
+                    media_prefix(at, media, media) != at) { return true; }
+                const auto next = std::lower_bound(planned.begin(), planned.end(), at);
+                const auto prior = next == planned.begin() ? from : std::max(from, *(next - 1));
+                if (at - prior < MessageCheckpoint::kSeparation ||
+                    (next != planned.end() && *next - at < MessageCheckpoint::kSeparation)) {
+                    return true;
+                }
+                const auto extra = page_rounded(image_bytes_(at)) - stable_pages(at) * kPageBytes;
+                if (extra <= left && pays(at, prior)) {
+                    left -= extra;
+                    planned.insert(next, at);
+                    --remaining;
+                }
+                return true;
+            };
+            if (message_spacing_) {
+                const auto count = history_limit_.value_or(ContextCacheOptions::kDefaultLongAnchors);
+                prefix_cache::message_points(hints, prompt_tokens, *message_spacing_, count, offer);
+            }
+            prefix_cache::progress_points(from, end, progress_, offer);
+            // A single large message can have no usable earlier boundary.
+            // Keep the normal chunk checkpoints when no interval took its place.
+            if (progress_ || planned.size() != prior_count) { return; }
+        }
+        if (!stable_bytes_) { return; }
         const auto length = std::uint64_t{end - from};
         const auto stride = std::max<std::uint64_t>({4096, step, (length + 7) / 8});
         if (stride >= length) { return; }
@@ -713,7 +847,7 @@ public:
         if (whole >= host_budget_) { return; }
         auto left = host_budget_ - whole;
         const auto gap = std::min(step, 2048U);
-        for (auto target = from + stride; target < end; target += stride) {
+        for (auto target = from + stride; remaining && target < end; target += stride) {
             const auto at = MessageCheckpoint::on_steps(static_cast<std::uint32_t>(target),
                                                         planned, media, step, from);
             if (!at || end - at < gap) { continue; }
@@ -729,6 +863,7 @@ public:
             if (extra > left || !pays(at, prior)) { continue; }
             left -= extra;
             planned.insert(next, at);
+            --remaining;
         }
     }
 
@@ -865,12 +1000,13 @@ public:
     template <class Accept>
     [[nodiscard]] std::pair<std::size_t, std::uint32_t> best(
         std::span<const TokenId> prompt, std::span<const ContextMediaMark> media, bool whole,
-        Accept accept) const {
+        Accept accept, std::uint64_t publisher = 0) const {
         std::pair<std::size_t, std::uint32_t> out{0, 0};
         if (prompt.empty()) { return out; }
         const auto limit = prompt.size() - (whole ? 0U : 1U);
         tree_.match(images_, prompt.first(limit), false, [&](std::size_t i, std::uint32_t at) {
             const auto& image = images_[i];
+            if (publisher && image.publisher != publisher) { return; }
             if (at <= out.second || !accept(image)) { return; }
             if (image.pages.empty() && (!disk_restore_ || page_rounded(image.bytes) > host_budget_)) {
                 return;
@@ -906,11 +1042,31 @@ public:
     // Leaves a sequence the pages its state still holds after it moved back to `position` and
     // wrote on from there.
     void trim(Lineage& lineage, std::uint32_t position) const {
+        if (position < lineage.rolling_from) { lineage.rolling = {}; }
         lineage.pages.resize(std::min(lineage.pages.size(), stable_pages(position)));
         std::erase_if(lineage.votes, [position](const auto& vote) {
             const auto at = vote->anchor.lock();
             return !at || at->position > position;
         });
+    }
+
+    // A hit in a live sequence does not pass through load(). Only the
+    // matched prefix can give demand to a strict extension. A rewind past
+    // the previous hit discards it, even when the new branch grows longer.
+    void continued(Lineage& lineage, std::uint32_t position,
+                   const prefix_cache::SessionTarget& source, std::string_view key, std::size_t slots) {
+        if (source && position) { source->edit_age = 0; }
+        if (!rolling_ || !position) { return; }
+        if (!sessions_.may_inherit(source, key, slots)) {
+            lineage.rolling = {};
+            return;
+        }
+        ++demand_;
+        const auto weight = position < lineage.rolling_from ? 0.0 :
+                            lineage.rolling.at(demand_, lineage.rolling_window);
+        lineage.rolling = {weight + 1.0, demand_};
+        lineage.rolling_from = position;
+        lineage.rolling_window = turnover_bytes(image_bytes_(position));
     }
 
     // Keeps an image of the state at `position` of the sequence of `lineage`, unless the store
@@ -923,9 +1079,12 @@ public:
                                      std::vector<ContextMediaMark> media, PrefixReusePath path,
                                      std::uint32_t position, Lineage& lineage, Save&& save,
                                      ImageAdmission admission = ImageAdmission::BestEffort,
-                                     const ContextImageIdentity& identity = {}) {
+                                     const ContextImageIdentity& identity = {},
+                                     const prefix_cache::SessionTarget& session = {},
+                                     std::uint64_t publisher = 0) {
         if (!enabled()) { return std::nullopt; }
         if (const auto known = index(tokens, media, identity)) {
+            sessions_.coalesce(images_[*known].session, session);
             return std::nullopt;
         }
         const std::uint64_t bytes = image_bytes_(position);
@@ -943,8 +1102,16 @@ public:
         const std::uint64_t shared_bytes = std::uint64_t(first) * kPageBytes;
         const std::uint64_t own_bytes    = page_rounded(bytes) - shared_bytes;
         ++demand_;
-        if (!make_room(own_bytes, admission)) { return std::nullopt; }
+        // Rebase the fraction on the successor's image size without
+        // renewing it. The parent can be the very image make_room evicts.
+        const auto inherited = rolling_ && position > lineage.rolling_from
+            ? lineage.rolling.at(demand_, lineage.rolling_window) : 0.0;
+        const auto credit = prefix_cache::ReuseHeat{inherited, demand_};
+        if (!make_room(own_bytes, admission, credit.hits(demand_, turnover_bytes(bytes)))) { return std::nullopt; }
         Image image;
+        image.reuse = credit;
+        image.session = session;
+        image.publisher = publisher;
         image.tokens = std::move(tokens);
         image.media  = std::move(media);
         image.path   = path;
@@ -992,7 +1159,8 @@ public:
     template <class Load>
     std::optional<std::uint64_t> load(std::span<const TokenId> tokens,
                                       std::span<const ContextMediaMark> media, Lineage& lineage,
-                                      Load&& load, const ContextImageIdentity& identity = {}) {
+                                      Load&& load, const ContextImageIdentity& identity = {},
+                                      std::string_view session_key = {}) {
         auto at = index(tokens, media, identity);
         if (!at) { return std::nullopt; }
         if (images_[*at].pages.empty()) {
@@ -1036,7 +1204,13 @@ public:
             }
         }
         lineage.votes.push_back(branch(image.anchor));
+        if (image.session) { image.session->edit_age = 0; }
         image.reuse.restored(demand_, turnover(image));
+        if (rolling_ && sessions_.may_inherit(image.session, session_key, turnover(image))) {
+            lineage.rolling = image.reuse;
+            lineage.rolling_from = image.header.position;
+            lineage.rolling_window = turnover(image);
+        }
         image.last_used = ++clock_;
         return image.bytes - first * kPageBytes;
     }
@@ -1249,7 +1423,7 @@ public:
             const std::uint64_t rounded = page_rounded(image.bytes) - shared_bytes;
             const auto known = index(image.tokens, image.media, identity_of(image.header));
             if ((known && !images_[*known].pages.empty()) || held.size() != record.shared_pages ||
-                host_used_ + rounded > host_budget_) {
+                !image_room() || host_used_ + rounded > host_budget_) {
                 in.seekg(std::streamoff(image.bytes - shared_bytes), std::ios::cur);
                 continue;
             }
@@ -1590,7 +1764,11 @@ private:
     // Age by cache demand, not by idle time. An unrelated miss puts pressure on
     // every old branch once, not once per candidate examined during the lookup.
     [[nodiscard]] std::uint64_t turnover(const Image& image) const {
-        return std::max<std::uint64_t>(8, host_budget_ / page_rounded(image.bytes));
+        return turnover_bytes(image.bytes);
+    }
+
+    [[nodiscard]] std::uint64_t turnover_bytes(std::uint64_t bytes) const {
+        return std::max<std::uint64_t>(8, host_budget_ / std::max<std::uint64_t>(kPageBytes, page_rounded(bytes)));
     }
 
     [[nodiscard]] std::uint32_t heat(const Image& image) const {
@@ -1610,10 +1788,16 @@ private:
     // Resolve equal demand by the work that would be lost per reclaimable
     // byte. The nearest surviving checkpoint bounds the replay. A shared
     // page cannot fund a new allocation until its last owner releases it.
-    [[nodiscard]] static double density(const Image& image, bool host) {
+    [[nodiscard]] double value(const Image& image, bool host) const {
         std::uint32_t base = 0;
         for (const auto& vote : image.ancestors) {
             if (auto ancestor = vote->anchor.lock()) { base = std::max(base, ancestor->position); }
+        }
+        if (rebuild_) {
+            // The image already exists. Only the read and replay from the
+            // nearest surviving ancestor affect the cost of losing it.
+            return cost_.savings(image.header.position, base, image.bytes, image.bytes,
+                                 base ? image_bytes_(base) : 0U);
         }
         const auto bytes = host ? kPageBytes * std::count_if(image.pages.begin(), image.pages.end(),
                                   [](const Page& page) { return page.use_count() == 1; })
@@ -1622,13 +1806,23 @@ private:
         return double(replay) / double(std::max<std::uint64_t>(1, bytes));
     }
 
+    [[nodiscard]] bool diverged(const Image& image) const {
+        return image.session && sessions_.diverged(image.session, turnover(image)) && !forks(image);
+    }
+
     [[nodiscard]] bool colder(const Image& a, const Image& b, bool host = false) const {
+        if (diverged(a) != diverged(b)) { return diverged(a); }
+        if (recency_) { return a.last_used < b.last_used; }
         const auto left = forks(a), right = forks(b);
         if (left != right) { return left < right; }
         const auto x = heat(a), y = heat(b);
         if (x != y) { return x < y; }
-        if (x || left) {
-            const auto first = density(a, host), second = density(b, host);
+        // Break ties after real demand. A name alone never bars an admission.
+        const bool live_a = sessions_.live(a.session, turnover(a));
+        const bool live_b = sessions_.live(b.session, turnover(b));
+        if (live_a != live_b) { return live_b; }
+        if (rebuild_ || x || left) {
+            const auto first = value(a, host), second = value(b, host);
             if (first != second) { return first < second; }
         }
         const auto recent = [host](const Image& image) {
@@ -1638,30 +1832,38 @@ private:
         return recent(a) < recent(b);
     }
 
+    [[nodiscard]] bool image_room() const {
+        return !image_limit_ || std::count_if(images_.begin(), images_.end(),
+            [](const Image& image) { return !image.pages.empty(); }) < *image_limit_;
+    }
+
     // Makes room for `bytes` more in host memory; false when the images that may go do not free
     // enough.
-    bool make_room(std::uint64_t bytes, ImageAdmission admission = ImageAdmission::Required) {
+    bool make_room(std::uint64_t bytes, ImageAdmission admission = ImageAdmission::Required,
+                   std::uint32_t credit = 0) {
         collect_lent();
-        const auto order = victims(bytes, admission);
+        const auto order = victims(bytes, admission, credit);
         if (!order) { return false; }
         evict(*order);
         return true;
     }
 
     // The images that leave host memory for `bytes` more, the coldest first: none while they fit,
-    // and nothing when no images make enough room. Before a speculative save is admitted, cold
-    // victims alone have to suffice. A page counts only when the last owner would release it,
+    // and nothing when no images make enough room. A speculative save can replace cold images
+    // or match their hits under rolling retention. A page counts only at its last owner,
     // including pages held by the incoming branch. A restore already has a reader and may displace
     // a hot image when necessary.
-    [[nodiscard]] std::optional<std::vector<std::size_t>> victims(std::uint64_t bytes,
-                                                                  ImageAdmission admission) const {
+    [[nodiscard]] std::optional<std::vector<std::size_t>>
+    victims(std::uint64_t bytes, ImageAdmission admission, std::uint32_t credit = 0) const {
         if (bytes > host_budget_) { return std::nullopt; }
         std::vector<std::size_t> order;
-        if (host_used_ + bytes <= host_budget_) { return order; }
+        const bool full = !image_room();
+        if (host_used_ + bytes <= host_budget_ && !full) { return order; }
         for (std::size_t i = 0; i < images_.size(); ++i) {
             const auto& image = images_[i];
             if (image.pages.empty() || image.anchor.use_count() > 1) { continue; }
-            if (admission == ImageAdmission::BestEffort && (forks(image) || heat(image))) {
+            if (!recency_ && admission == ImageAdmission::BestEffort && !diverged(image) &&
+                (forks(image) || heat(image) > credit)) {
                 continue;
             }
             order.push_back(i);
@@ -1672,7 +1874,7 @@ private:
         std::unordered_map<const std::byte*, long> owners;
         std::uint64_t available = host_budget_ - host_used_;
         std::size_t count = 0;
-        while (available < bytes) {
+        while (available < bytes || (full && count == 0)) {
             if (count == order.size()) { return std::nullopt; }
             for (const Page& page : images_[order[count++]].pages) {
                 if (page.use_count() == 1 || ++owners[page.get()] == page.use_count()) {
@@ -2031,6 +2233,9 @@ private:
             }
         }
         if (first == nullptr || spare) { return first; }
+        if (diverged(image) != diverged(*first)) { return diverged(image) ? nullptr : first; }
+        if (recency_) { return image.last_used < first->last_used ? nullptr : first; }
+        if (rebuild_) { return colder(image, *first) ? nullptr : first; }
         const bool worth_more = forks(*first) > forks(image) ||
                                 (forks(*first) == forks(image) && heat(*first) > heat(image));
         return worth_more ? nullptr : first;
@@ -2165,6 +2370,7 @@ private:
         return added;
     }
 
+    std::optional<std::uint32_t> image_limit_;
     std::uint64_t host_budget_ = 0, host_reserve_ = 0, host_used_ = 0;
     std::uint64_t disk_budget_ = 0, disk_used_ = 0;
     bool disk_restore_      = false;
@@ -2174,6 +2380,15 @@ private:
     prefix_cache::BranchHistory branches_;
     prefix_cache::ImageCost cost_;
     std::uint64_t clock_       = 0;
+    bool rolling_ = false;
+    bool recency_ = false;
+    bool rebuild_ = false;
+    bool release_diverged_ = false;
+    bool endpoint_anchors_ = true;
+    std::uint32_t progress_ = 0;
+    std::optional<std::uint32_t> message_spacing_;
+    std::optional<std::uint32_t> history_limit_;
+    prefix_cache::SessionHistory sessions_;
     std::uint64_t demand_      = 0;
     std::string profile_;
     std::filesystem::path disk_dir_;

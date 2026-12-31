@@ -172,7 +172,14 @@ void check_prefix_paths() {
     const std::vector<ContextMediaMark> left{{90, 8, 41}}, right{{90, 8, 42}};
     add(a, left);
     add(b, left);
-    add(base, {});
+    check(store.put(base, {}, PrefixReusePath::PrivateLongAnchor, 72, own(), save(72, 72),
+                    ImageAdmission::BestEffort, {}, {}, 11).has_value(),
+          "save an anchor for a request that later disconnects");
+    check(!store.put(base, {}, PrefixReusePath::PrivateLongAnchor, 72, own(), save(72, 72),
+                     ImageAdmission::BestEffort, {}, {}, 12) &&
+              store.best(a, left, true, any, 11).second == 72 &&
+              store.best(a, left, true, any, 12).second == 0,
+          "an existing or deeper sibling image must not count as a new save on cancellation");
     add(b, right);
     check(store.best(b, left, false, any).second == 72 &&
               store.matched(b, left, false, 0, any) == 206,
@@ -274,9 +281,11 @@ void check_branch_history() {
     auto changed = tokens;
     ++changed[2000];
     const std::vector<ContextMediaMark> media{{128, 128, 10}}, other{{128, 128, 11}};
+    using ninfer::runtime::prefix_cache::block_lookup_hashes;
     const auto recall = [&](const auto& text, const auto& marks, unsigned at, unsigned id,
                             unsigned grid = 0) {
-        return store.remember_departure(text, marks, {id, 0}, at, 0, 4096, 256, grid, {}, {});
+        return store.remember_departure(text, block_lookup_hashes(text, {}), marks, {id, 0},
+                                        at, 0, 4096, 256, grid, {}, {});
     };
     check(recall(tokens, media, 2317, 1) == 2317 &&
               recall(tokens, media, 0, 1) == 2317 && store.images().empty(),
@@ -286,6 +295,206 @@ void check_branch_history() {
     check(!recall(tokens, media, 0, 1, 4096), "a remembered branch must fit the executor grid");
     store.clear_history();
     check(!recall(tokens, media, 0, 1), "reset the history with the image cache");
+    const auto ask = [&](const auto& text, const auto& marks, unsigned id, unsigned grid) {
+        return store.remember_departure(text, block_lookup_hashes(text, {}), marks, {id, 0},
+                                        0, 0, 4096, 256, grid, {}, {},
+                                        {{1024, 2048, 3072}});
+    };
+    check(!ask(tokens, media, 1, 0) && !ask(tokens, other, 1, 0) &&
+              !ask(tokens, media, 2, 0), "grid demand must include media and execution identity");
+    check(!ask(tokens, media, 1, 4096) && ask(changed, media, 1, 0) == 1024 &&
+              ask(tokens, media, 1, 2048) == 2048 && store.images().empty(),
+          "proposals respect the fixed executor grid and do not retain state");
+}
+
+void check_host_image_count() {
+    Store no_pages;
+    ContextImageStoreOptions limits;
+    limits.image_limit = 3;
+    limits.host_budget = 0;
+    no_pages.configure(limits, "empty", image_bytes, {});
+    check(!no_pages.enabled(), "an image needs room for KV as well as a state");
+    for (const auto count : {0U, 1U, 2U}) {
+        Store store;
+        ContextImageStoreOptions options;
+        options.host_budget = 32 * kPage;
+        options.image_limit = count;
+        store.configure(options, "limited", image_bytes, {});
+        for (auto seed : {1U, 2U, 3U}) {
+            const auto text = prompt(100, seed);
+            const auto added = store.put(text, {}, PrefixReusePath::PrivateEndpoint, 100,
+                                         own(), save(100, 1));
+            check(bool(added) == (count > 0) && store.images().size() == std::min(count, seed),
+                  "an image cap must hold even with free pages");
+        }
+    }
+}
+
+void check_rebuild_cost() {
+    for (bool rebuild : {false, true}) {
+        Store store;
+        ContextImageStoreOptions options;
+        options.host_budget = 8 * kPage;
+        options.value_aware_demote = rebuild;
+        store.configure(options, "rebuild", image_bytes, {});
+        const auto long_turn = prompt(220, 1), short_turn = prompt(100, 2), next = prompt(230, 3);
+        const auto put = [&](const auto& text) {
+            const auto n = static_cast<std::uint32_t>(text.size());
+            return store.put(text, {}, PrefixReusePath::PrivateEndpoint, n, own(), save(n, 1));
+        };
+        check(put(long_turn) && put(short_turn) && put(next) &&
+                  store.index(long_turn, {}).has_value() == rebuild &&
+                  store.index(short_turn, {}).has_value() != rebuild,
+              "only the requested rebuild policy protects a longer cold image");
+        struct Candidate {
+            std::uint64_t last_used;
+            ninfer::runtime::prefix_cache::SessionTarget session;
+            std::vector<TokenId> fed, anchor;
+            bool disposable;
+        };
+        Candidate a{1, {}, long_turn, {}, false}, b{2, {}, next, short_turn, true};
+        check(store.colder_slot(b, a, 2) == rebuild,
+              "a disposable reply can keep only its shorter anchor");
+    }
+}
+
+void check_recency_eviction() {
+    Store store;
+    ContextImageStoreOptions options;
+    options.host_budget = 8 * kPage;
+    options.recency_eviction = true;
+    store.configure(options, "recency", image_bytes, {});
+    const auto a = prompt(100), b = prompt(100, 2), c = prompt(100, 3);
+    const auto put = [&](const auto& tokens) {
+        Store::Lineage writer;
+        return store.put(tokens, {}, PrefixReusePath::PrivateEndpoint, 100, writer, save(100, 1));
+    };
+    check(put(a) && put(b), "two images fit");
+    {
+        Store::Lineage reader;
+        for (int i = 0; i < 4; ++i) {
+            check(store.load(b, {}, reader, [](auto&, auto, auto, std::size_t) {}).has_value(),
+                  "repeatedly restore the second image");
+        }
+        check(store.load(a, {}, reader, [](auto&, auto, auto, std::size_t) {}).has_value(),
+              "the first image has the latest hit");
+    }
+    check(put(c) && store.index(a, {}) && !store.index(b, {}) && store.index(c, {}),
+          "only the least recently used state gives way despite its prior hits");
+}
+
+void check_rolling_demand() {
+    for (const bool rolling : {false, true}) {
+        for (const bool rewind : {false, true}) {
+            Store store;
+            ContextImageStoreOptions options;
+            options.host_budget = 4 * kPage;
+            options.rolling_retention = rolling;
+            store.configure(options, "rolling", image_bytes, {});
+            Store::Lineage lineage;
+            const auto base = prompt(100);
+            check(store.put(base, {}, PrefixReusePath::PrivateEndpoint, 100, lineage, save(100, 1))
+                      .has_value(), "a single checkpoint fits");
+            check(store.load(base, {}, lineage, [](auto&, auto, auto, std::size_t) {}).has_value(),
+                  "the first turn resumes the stored state");
+            auto longer = prompt(200);
+            if (rewind) {
+                store.trim(lineage, 99);
+                longer[99] += 1;
+            }
+            const auto kept = store.put(longer, {}, PrefixReusePath::PrivateEndpoint, 200,
+                                        lineage, save(200, 2));
+            const bool advance = rolling && !rewind;
+            check(kept.has_value() == advance && store.index(base, {}).has_value() != advance,
+                  "only an exact rolling extension can replace the last hot checkpoint");
+            if (advance) {
+                check(!store.put(prompt(300, 3), {}, PrefixReusePath::PrivateEndpoint, 300,
+                                 own(), save(300, 3)), "the successor keeps the inherited hit");
+                check(loads(store, longer, 200, 2), "the longer state is intact under pressure");
+            }
+        }
+    }
+}
+
+void check_edited_session_pressure() {
+    enum class Turn { Edit, Off, Expired, Same };
+    for (const auto turn : {Turn::Edit, Turn::Off, Turn::Expired, Turn::Same}) {
+        const bool release = turn != Turn::Off;
+        Store store;
+        ContextImageStoreOptions options;
+        options.host_budget = 8 * kPage;
+        options.release_diverged_checkpoints = release;
+        store.configure(options, "edited", image_bytes, {});
+        auto a = prompt(100), b = a, c = prompt(100, 3);
+        if (turn != Turn::Same) { b[80] += 1; }
+        using ninfer::runtime::prefix_cache::block_lookup_hashes;
+        const std::uint64_t extra = 33;
+        const auto hashes = block_lookup_hashes(b, std::span(&extra, 1));
+        ninfer::runtime::prefix_cache::SessionTarget first, next;
+        const auto put = [&](const auto& tokens, const auto& tag) {
+            return store.put(tokens, {}, PrefixReusePath::PrivateEndpoint, 100, own(), save(100, 1),
+                             ImageAdmission::BestEffort, {}, tag).has_value();
+        };
+        // An image completed its first block during generation. The next
+        // request has the same media and adapter key in a prepared block.
+        store.publish_session("one", 1, first, true, a, {}, 48, extra);
+        check(put(c, nullptr) && put(a, first), "store two sessions");
+        {
+            Store::Lineage reader;
+            check(store.load(a, {}, reader, [](auto&, auto, auto, std::size_t) {}).has_value(),
+                  "keep demand on the first branch");
+        }
+        if (turn == Turn::Expired) {
+            for (int i = 0; i < 8; ++i) { store.admitted(); }
+        }
+        store.publish_session("one", 2, next, true, b, hashes, 100, extra);
+        struct Candidate {
+            std::uint64_t last_used;
+            ninfer::runtime::prefix_cache::SessionTarget session;
+            std::vector<TokenId> fed, anchor;
+            bool disposable = false;
+        };
+        Candidate old{1, first, a, {}}, unused{0, {}, {}, {}};
+        check(store.colder_slot(unused, old, 2) && !store.colder_slot(old, unused, 2),
+              "use an empty slot before reclaiming an edited checkpoint");
+        const auto replacement = prompt(100, 4);
+        const bool stale = turn == Turn::Edit;
+        check(put(replacement, nullptr) && store.index(a, {}).has_value() != stale &&
+                  store.index(c, {}).has_value() == stale,
+              "an exclusive edit can replace the old hot image only when requested");
+    }
+}
+
+void check_session_pressure() {
+    struct Slot {
+        std::uint64_t last_used;
+        ninfer::runtime::prefix_cache::SessionTarget session;
+        std::vector<TokenId> fed, anchor;
+        bool disposable = false;
+    };
+    for (bool expired : {false, true}) {
+        Store store;
+        configure(store, 8, {}, false);
+        Slot first{1}, second{2};
+        const auto a = prompt(100), b = prompt(100, 2), c = prompt(100, 3);
+        store.publish_session("one", 3, first.session);
+        store.publish_session("one", 2, second.session);
+        check(store.colder_slot(second, first, 2), "a late request must stay anonymous");
+        const auto put = [&](const auto& tokens, const auto& tag) {
+            return store.put(tokens, {}, PrefixReusePath::PrivateEndpoint, 100, own(), save(100, 1),
+                             ImageAdmission::BestEffort, {}, tag).has_value();
+        };
+        check(put(a, first.session) && put(b, second.session), "two exact images fit");
+        Slot same{3};
+        store.publish_session("two", 4, same.session);
+        check(!put(a, same.session), "another owner shares the same stored bytes");
+        store.publish_session("one", 5, second.session);
+        for (int i = 0; i < (expired ? 8 : 7); ++i) { store.admitted(); }
+        check(put(c, nullptr), "a name alone cannot refuse admission");
+        check(store.index(a, {}).has_value() != expired &&
+                  store.index(b, {}).has_value() == expired && store.host_used() == 8 * kPage,
+              "only the remaining live owner protects the shared image under pressure");
+    }
 }
 
 void check_host_budget() {
@@ -916,13 +1125,14 @@ void check_write_ahead(const std::filesystem::path& root) {
               "the evicted image takes the place of a file whose image host memory keeps");
         check_disk_files_match(store, one);
     }
-    {
-        // Two images leave at once and one file fits the tier: the warmer image keeps it.
-        const auto two = root / "two";
+    for (const bool recent : {false, true}) {
+        // Two images leave at once. Only one file fits.
+        const auto two = root / (recent ? "two-recent" : "two");
         ContextImageStoreOptions options;
         options.host_budget  = 8 * kPage;
         options.host_reserve = 4 * kPage;
         options.disk_dir     = two;
+        options.recency_eviction = recent;
         options.disk_budget  = 4 * kPage;
         options.disk_restore = true;
         const auto bytes     = [](std::uint32_t n) {
@@ -933,6 +1143,11 @@ void check_write_ahead(const std::filesystem::path& root) {
         store.pin_reserve();
         put(store, 100);
         put(store, 200);
+        if (recent) {
+            check(loads(store, prompt(100), 100, 100) && loads(store, prompt(100), 100, 100) &&
+                      loads(store, prompt(200), 200, 200),
+                  "the most recent state has fewer hits");
+        }
         (void)store.put(prompt(1000), {}, PrefixReusePath::PrivateEndpoint, 1000, own(),
                         [](auto, auto, auto) { return Header{.position = 1000}; });
         store.settle_writes();
@@ -1373,6 +1588,16 @@ void check_conversation_tree() {
               !store.keep_branch_base(200, 0, true, false) &&
               store.keep_branch_base(200, 0, true, true),
           "keep the end being extended unless stored or disposable");
+    {
+        Store disabled;
+        auto policy = options;
+        policy.endpoint_anchors = false;
+        disabled.configure(policy, "no-endpoints", Chat::bytes, {});
+        check(!disabled.keep_branch_base(200, 100, false, false) &&
+                  disabled.keep_branch_base(200, 100, false, true) &&
+                  !disabled.keep_branch_base(200, 200, false, true),
+              "disabling endpoint copies preserves a separate prompt anchor");
+    }
     const auto common = prompt(200);
     const auto a = prompt(300);
     auto b = a;
@@ -1426,6 +1651,21 @@ void check_edit_steps() {
     store.plan_branch_steps(0, 16384, 2048, cuts, media);
     check(cuts == std::vector<std::uint32_t>{4096, 8192},
           "avoid nearby checkpoints and incomplete media");
+    for (const auto limit : {0U, 4U}) {
+        Store automatic;
+        auto policy = options;
+        policy.message_spacing = limit ? 32000U : 0U;
+        policy.history_limit = limit;
+        automatic.configure(policy, "automatic", [](std::uint32_t n) {
+            return (1 + n / 1024) * kPage;
+        }, {});
+        const TapHint turns[] = {{6000}, {14000}};
+        cuts = {8192};
+        automatic.plan_branch_steps(0, 16384, 2048, cuts, media, 0, turns, 16400);
+        check(limit ? cuts == std::vector<std::uint32_t>{4096, 8192}
+                    : cuts == std::vector<std::uint32_t>{8192},
+              "only an explicit zero history budget disables the automatic chunk grid");
+    }
     cuts = {11264};
     store.plan_branch_steps(0, 11834, 4096, cuts, {});
     check(cuts == std::vector<std::uint32_t>{4096, 8192, 11264},
@@ -1437,6 +1677,53 @@ void check_edit_steps() {
     cuts.clear();
     store.plan_branch_steps(0, 20480, 2048, cuts, {});
     check(cuts.empty(), "skip when the complete image cannot fit");
+
+    for (const bool sharing : {true, false}) {
+        Store progress;
+        ContextImageStoreOptions cfg;
+        cfg.host_budget = 32 * kPage;
+        cfg.progress_tokens = 1024;
+        if (sharing) { cfg.stable_bytes = options.stable_bytes; }
+        progress.configure(cfg, "progress", [](std::uint32_t n) { return (1 + n / 1024) * kPage; }, {});
+        const ContextMediaMark item[] = {{2000, 122, 1}};
+        cuts = {3060};
+        progress.plan_branch_steps(900, 5120, 2048, cuts, item);
+        check(cuts == std::vector<std::uint32_t>{1024, 3060, 4096},
+              "absolute intervals skip partial media and nearby planned checkpoints");
+        cuts.clear();
+        progress.plan_branch_steps(0, 5120, 2048, cuts, {}, 2048);
+        check(cuts == std::vector<std::uint32_t>{2048, 4096},
+              "progress cannot split a fixed executor chunk");
+        cuts.clear();
+        progress.plan_branch_steps(0, 32768, 2048, cuts, {});
+        check(cuts.empty(), "do not displace a planned endpoint for progress");
+
+        Store bounded;
+        cfg.history_limit = 2;
+        cfg.message_spacing = 512;
+        bounded.configure(cfg, "bounded", [](std::uint32_t n) { return (1 + n / 1024) * kPage; }, {});
+        check(!bounded.automatic_message_checkpoint() && progress.automatic_message_checkpoint(),
+              "only the grid can place message boundaries under explicit spacing");
+        const TapHint turns[] = {{3072}, {4096}};
+        cuts = {512};
+        bounded.plan_branch_steps(0, 5120, 2048, cuts, {}, 0, turns, 5200, true);
+        check(cuts == std::vector<std::uint32_t>{512, 4096},
+              "charge the last message against the private limit and preserve a shared position");
+        cfg.history_limit.reset();
+        cuts.clear();
+        Store messages;
+        cfg.progress_tokens = 0;
+        cfg.message_spacing = 1024;
+        messages.configure(cfg, "messages", [](std::uint32_t n) { return (1 + n / 1024) * kPage; }, {});
+        const TapHint hints[] = {{1024}, {2048}, {4096}, {5900}, {6144}, {7168}, {7800}};
+        messages.plan_branch_steps(0, 8100, 2048, cuts, {}, 0, hints, 8192);
+        check(cuts == std::vector<std::uint32_t>{4096, 7168},
+              "use the full prompt for message spacing even with an earlier anchor");
+        cuts.clear();
+        messages.plan_branch_steps(1024, 8100, 2048, cuts, {}, 2048, hints, 8192);
+        check(cuts == std::vector<std::uint32_t>{4096},
+              "message checkpoints keep fixed executor chunks intact");
+    }
 }
 
 void check_sharing(const std::filesystem::path& root) {
@@ -1903,6 +2190,12 @@ int main() {
         check_image_cost();
         check_departures();
         check_branch_history();
+        check_host_image_count();
+        check_rebuild_cost();
+        check_recency_eviction();
+        check_rolling_demand();
+        check_edited_session_pressure();
+        check_session_pressure();
         check_host_budget();
         check_retention(root);
         check_pin_ahead();

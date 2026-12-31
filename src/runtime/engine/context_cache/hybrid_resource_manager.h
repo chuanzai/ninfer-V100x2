@@ -19,6 +19,27 @@
 
 namespace ninfer::runtime {
 
+// A partial tail transfers one page per enabled pool. The Host slab
+// alignment and padding between the two pages never cross the bus.
+inline void publish_hybrid_transfers(const auto& cache, RuntimeStats& out) noexcept {
+    out.state_d2h_count = cache.host_image_writes;
+    out.state_h2d_count = cache.host_image_restores;
+    out.state_d2h_bytes = out.state_d2h_count * cache.host_image_bytes;
+    out.state_h2d_bytes = out.state_h2d_count * cache.host_image_bytes;
+    out.main_kv_d2h_pages = cache.host_block_writes + cache.host_tail_writes;
+    out.main_kv_h2d_pages = cache.host_block_restores + cache.host_tail_restores;
+    out.main_kv_d2h_bytes = out.main_kv_d2h_pages * cache.host_main_page_bytes;
+    out.main_kv_h2d_bytes = out.main_kv_h2d_pages * cache.host_main_page_bytes;
+    out.backend_kv_d2h_pages = cache.host_backend_page_bytes ? out.main_kv_d2h_pages : 0;
+    out.backend_kv_h2d_pages = cache.host_backend_page_bytes ? out.main_kv_h2d_pages : 0;
+    out.backend_kv_d2h_bytes = out.backend_kv_d2h_pages * cache.host_backend_page_bytes;
+    out.backend_kv_h2d_bytes = out.backend_kv_h2d_pages * cache.host_backend_page_bytes;
+    out.hybrid_host_write_bytes =
+        out.state_d2h_bytes + out.main_kv_d2h_bytes + out.backend_kv_d2h_bytes;
+    out.hybrid_host_restore_bytes =
+        out.state_h2d_bytes + out.main_kv_h2d_bytes + out.backend_kv_h2d_bytes;
+}
+
 // Engine-side driver of the hybrid prefix cache (docs/maintainer/hybrid-prefix-cache-spec.md §8).
 // It presents the ResourceManager surface the Engine core uses, so scheduling, prefill, decode
 // and commit orchestration are shared by both cache modes. Retention policy lives in the
@@ -143,6 +164,7 @@ public:
         }
         if (!destination) { return {.readiness = Readiness::TemporarilyBlocked}; }
         Quote quote = program.hybrid_quote(prompt, base, *destination, !allowance.behind_head);
+        quote.publication_order = publication_order;
         if (quote.readiness != Readiness::Ready) { return {.readiness = quote.readiness}; }
         return {.readiness = Readiness::Ready, .choice = Choice(std::move(quote))};
     }
@@ -336,12 +358,10 @@ public:
     void populate_runtime_stats(Program& program, RuntimeStats& out) const noexcept {
         const auto usage                     = program.physical_usage();
         out.device_state_occupied_slots      = usage.device_state_slots;
-        out.host_state_occupied_slots        = usage.host_state_slots;
         out.device_main_kv_occupied_pages    = usage.device_main_kv_pages;
         out.device_backend_kv_occupied_pages = usage.device_backend_kv_pages;
         out.device_main_kv_lease_pages       = usage.device_main_kv_lease_pages;
         out.device_backend_kv_lease_pages    = usage.device_backend_kv_lease_pages;
-        out.host_kv_occupied_bytes           = usage.host_kv_bytes;
         const auto hybrid                    = program.hybrid_stats();
         out.hybrid_cached_blocks             = hybrid.device_resident_blocks;
         out.hybrid_evictable_blocks          = hybrid.device_evictable_blocks;
@@ -350,7 +370,8 @@ public:
         out.hybrid_host_capacity_bytes       = hybrid.host_slab_bytes * hybrid.host_slabs;
         out.hybrid_host_used_bytes =
             hybrid.host_slab_bytes * (hybrid.host_slabs - hybrid.host_free_slabs);
-        out.host_kv_occupied_bytes         = out.hybrid_host_used_bytes;
+        out.host_state_occupied_slots      = hybrid.host_state_slots;
+        out.host_kv_occupied_bytes         = hybrid.host_slab_bytes * hybrid.host_kv_slabs;
         out.hybrid_snapshot_hits           = hybrid.snapshot_hits;
         out.hybrid_reused_tokens           = hybrid.reused_tokens;
         out.hybrid_blocks_inserted         = hybrid.blocks_inserted;
@@ -364,8 +385,7 @@ public:
         out.hybrid_host_copies_refused     = hybrid.host_copies_refused;
         out.hybrid_host_image_restores     = hybrid.host_image_restores;
         out.hybrid_host_block_restores     = hybrid.host_block_restores;
-        out.hybrid_host_write_bytes        = hybrid.host_write_bytes;
-        out.hybrid_host_restore_bytes      = hybrid.host_restore_bytes;
+        publish_hybrid_transfers(hybrid, out);
         out.hybrid_evicted_blocks          = hybrid.evicted_blocks;
         out.hybrid_host_snapshot_evictions = hybrid.host_snapshot_evictions;
         out.hybrid_host_dead_reclaims      = hybrid.host_dead_reclaims;

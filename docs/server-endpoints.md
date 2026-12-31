@@ -198,6 +198,10 @@ curl http://127.0.0.1:8080/v1/load -H 'Authorization: Bearer local-secret'
   Qwen3.5-core models; `kv_capacity_pages` 0) gives each sequence a cache of `max_context` positions,
   so its `kv_capacity_tokens` is `max_context` times `max_concurrency`. With `--kv-page-budget` such
   a family reports the pool's pages here, but no occupied pages or tokens under `occupancy`.
+- For the Qwen3.5 prefix tree, `occupancy.host_state_slots` counts host state images,
+  including pending writes. `occupancy.host_kv_bytes` counts KV blocks and partial pages.
+  With separate limits, each capacity covers only its own pool. With one shared budget,
+  each capacity is the maximum if the other pool is empty. Do not add these maxima.
 - `requests.admitted` counts requests holding ingress capacity, from preparation until the response
   is released; a new generation request is rejected with `server_overloaded` (HTTP 429, or 529 on
   Anthropic endpoints, with [`Retry-After`](https://iamwavecut.github.io/ninfer-all/docs/scheduling.html#execution-behavior)) when it would exceed
@@ -286,9 +290,12 @@ counts, the last of each with its duration and the bytes it moved (`state_bytes`
 
 ### Slots
 
-A slot is one private context-cache cell: the place a finished conversation is retained so its next
-turn reuses the cached prefix. There are `--max-private-continuations` slots. `GET /slots` lists them
-like llama.cpp's endpoint and reads only published state, so it never waits on the GPU:
+A slot identifies a conversation. In the prefix tree the slot refers to its checkpoints
+without copying KV. There is one public slot per lane by default. With an explicit
+`--max-private-continuations` limit the tree can keep more slots than active lanes.
+A continued conversation can reuse its slot. A new one takes an empty slot or replaces
+an inactive session. In the checkpoint catalog each private cell has a slot.
+`GET /slots` reads only published state and does not wait on the GPU.
 
 ```json
 [{"id": 0, "is_processing": false, "retained": true, "session_digest": "8c3f1e0a7b2d4c19",
@@ -460,7 +467,7 @@ they advance during a long request rather than at its completion, and their rati
 | `ninfer:context_selections_total{source}` | counter | admissions by the context-cache source they started from: `root` (a miss, prefilled from token zero), `private_endpoint`, `private_turn_closure`, `private_response_replay`, `private_long_anchor`, `shared_stable_prefix`; the hit rate is 1 - root / all |
 | `ninfer:context_pressure_events_total{event}` | counter | what pressure planning did to inactive owners: `private_owner_evicted`, `private_owner_degraded`, `shared_owner_evicted`, `shared_owner_degraded`, `checkpoint_dropped` |
 | `ninfer:context_pressure_searches_total{result}` | counter | pressure planning searches: `started`, `budget_exhausted`, `maximal_fallback` |
-| `ninfer:context_transfer_bytes_total{object,direction}` | counter | context-cache bytes moved between Device and Host: `object` `state`, `main_kv` or `backend_kv`, `direction` `d2h` or `h2d` |
+| `ninfer:context_transfer_bytes_total{object,direction}` | counter | context-cache bytes moved between Device and Host: `object` `state`, `main_kv` or `backend_kv`, `direction` `d2h` or `h2d`. The prefix tree counts each transferred partial tail as one page per enabled pool. The totals exclude slab padding. |
 | `ninfer:context_transfer_seconds_total` | counter | time admissions waited for context-cache transfers |
 | `ninfer:context_historical_fork_hits_total` | counter | admissions that forked a historical checkpoint instead of the latest endpoint |
 | `ninfer:context_occupancy{pool}` | gauge | `device_state_slots`, `host_state_slots`, `device_main_kv_pages`, `device_backend_kv_pages`, `device_kv_tokens`, `host_kv_bytes` in use; an Engine without KV pages (every family but the Qwen3.5-core models, unless `--kv-page-budget` gives it a pool) has only `device_kv_tokens` and `host_kv_bytes` |

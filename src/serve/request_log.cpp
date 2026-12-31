@@ -865,13 +865,21 @@ std::string format_server_start_json(
              {"enabled", cache.enabled},
              {"device_state_slots", cache.device_state_slots.value()},
              {"total_device_state_slots", total_device_state_slots},
-             {"host_state_slots", cache.host_state_slots},
-             {"host_kv_capacity_bytes", cache.host_kv_capacity_bytes},
+             {"host_state_slots", cache.host_limits
+                  ? (cache.host_limits->images ? Json(*cache.host_limits->images) : Json(nullptr))
+                  : Json(cache.host_state_slots)},
+             {"host_kv_capacity_bytes", cache.host_limits ? cache.host_limits->kv_bytes
+                                                          : cache.host_kv_capacity_bytes},
              {"host_cache_sharing", cache.host_cache_sharing.value_or(false)},
              {"stable_prefill", cache.stable_prefill},
-             {"max_private_continuations", cache.max_private_continuations.value()},
-             {"max_shared_prefixes", cache.max_shared_prefixes.value()},
-             {"max_long_anchors_per_continuation", cache.max_long_anchors_per_continuation.value()},
+             {"max_private_continuations", cache.mode == ContextCacheMode::Hybrid
+                  ? Json(cache.hybrid.private_limit.value_or(options.max_concurrency))
+                  : Json(cache.max_private_continuations.value())},
+             {"max_shared_prefixes", cache.mode == ContextCacheMode::Hybrid
+                  ? (cache.hybrid.shared_limit ? Json(*cache.hybrid.shared_limit) : Json(nullptr))
+                  : Json(cache.max_shared_prefixes.value())},
+             {"max_long_anchors_per_continuation", cache.max_long_anchors_per_continuation
+                  ? Json(*cache.max_long_anchors_per_continuation) : Json(nullptr)},
              {"max_cache_markers_per_request", cache.max_cache_markers_per_request.value()},
              {"rolling_retention", cache.rolling_retention},
              {"release_diverged_checkpoints", cache.release_diverged_checkpoints},
@@ -880,11 +888,13 @@ std::string format_server_start_json(
              {"value_aware_demote", cache.value_aware_demote},
              {"kv_lease_growth", cache.kv_lease_growth.value_or(false)},
              {"endpoint_anchors", cache.endpoint_anchors},
-             {"long_anchor_min_spacing_tokens", cache.long_anchor_min_spacing_tokens},
-             {"progress_anchor_tokens", cache.progress_anchor_tokens},
-             {"mode", cache.mode == ContextCacheMode::Hybrid ? "hybrid" : "legacy"},
+             {"long_anchor_min_spacing_tokens", cache.long_anchor_min_spacing_tokens
+                  ? Json(*cache.long_anchor_min_spacing_tokens) : Json(nullptr)},
+             {"progress_anchor_tokens", cache.progress_anchor_tokens.value_or(0U)},
+             {"mode", cache.mode == ContextCacheMode::Hybrid ? "hybrid"
+                      : cache.mode == ContextCacheMode::Images ? "images" : "legacy"},
              {"host_cache_budget_bytes",
-              cache.host_cache_budget_bytes ? Json(*cache.host_cache_budget_bytes) : Json(nullptr)},
+              cache.host_budget() ? Json(*cache.host_budget()) : Json(nullptr)},
              {"host_cache_auto", options.context_cache.host_cache_auto},
              {"hybrid",
               cache.mode == ContextCacheMode::Hybrid
