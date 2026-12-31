@@ -804,6 +804,59 @@ int test_output_token_cap() {
     return failures;
 }
 
+// Regression (session-afbaf110, 2026-12-31 17:37, 11.6 req 2 之后的重放): DSH PTC
+// 模式模型误写 <function=tools.skill>，客户端以 unknown tool 回喂后把 name 原样
+// 放回历史 tool_use。历史名字不应再受定义字符集约束，但 tools/tool_choice 仍应严格。
+int test_history_tool_name_charset() {
+    const Json history = {
+        {"model", "m"},
+        {"max_tokens", 16},
+        {"messages",
+         Json::array({Json{{"role", "user"}, {"content", "go"}},
+                      Json{{"role", "assistant"},
+                           {"content", Json::array({Json{{"type", "tool_use"},
+                                                         {"id", "toolu_1"},
+                                                         {"name", "tools.skill"},
+                                                         {"input", Json::object()}}})}},
+                      Json{{"role", "user"},
+                           {"content", Json::array({Json{{"type", "tool_result"},
+                                                         {"tool_use_id", "toolu_1"},
+                                                         {"content", "unknown tool"},
+                                                         {"is_error", true}}})}}})}};
+    int failures = 0;
+    try {
+        const GenerationRequest req = parse_messages_request(history, default_limits());
+        failures += check(req.messages[1].tool_calls.size() == 1 &&
+                              req.messages[1].tool_calls[0].name == "tools.skill",
+                          "history tool_use name rejected by definition charset");
+    } catch (const ApiException& error) {
+        failures += fail("history tool_use name with dot threw: " + error.error().message);
+    }
+
+    const Json bad_definition = {
+        {"model", "m"},
+        {"max_tokens", 16},
+        {"tools", Json::array({Json{{"name", "tools.skill"},
+                                    {"input_schema", Json::object()}}})},
+        {"messages", Json::array({Json{{"role", "user"}, {"content", "go"}}})}};
+    failures += check(throws_api([&] {
+                          (void)parse_messages_request(bad_definition, default_limits());
+                      }),
+                      "tool definition with dot was not rejected anymore");
+
+    const Json bad_choice = {
+        {"model", "m"},
+        {"max_tokens", 16},
+        {"tools", Json::array({Json{{"name", "run_code"}, {"input_schema", Json::object()}}})},
+        {"tool_choice", Json{{"type", "tool"}, {"name", "tools.skill"}}},
+        {"messages", Json::array({Json{{"role", "user"}, {"content", "go"}}})}};
+    failures += check(throws_api([&] {
+                          (void)parse_messages_request(bad_choice, default_limits());
+                      }),
+                      "named tool_choice with dot was not rejected anymore");
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -817,6 +870,7 @@ int main() {
     failures += test_parse_image();
     failures += test_tools_and_choice();
     failures += test_tool_use_result_roundtrip();
+    failures += test_history_tool_name_charset();
     failures += test_thinking_and_sampling();
     failures += test_reasoning_effort();
     failures += test_stop_reason_mapping();

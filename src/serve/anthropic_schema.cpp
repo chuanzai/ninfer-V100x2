@@ -78,12 +78,16 @@ bool is_valid_function_name(const std::string& name) {
     return true;
 }
 
-std::string require_function_name(const Json& obj, const char* param) {
+// The charset binds definitions and references, not the names replayed in history: a
+// tool_use block keeps the name the model wrote, which any reply may hold. A client
+// can legitimately replay names like `tools.skill` after a client-side tool error.
+std::string require_function_name(const Json& obj, const char* param, bool definition = true) {
     if (!obj.contains("name") || !obj.at("name").is_string()) {
         bad_request("tool name must be a string", param);
     }
     std::string name = obj.at("name").get<std::string>();
-    if (!is_valid_function_name(name)) {
+    if (name.empty()) { bad_request("tool name must not be empty", param); }
+    if (definition && !is_valid_function_name(name)) {
         bad_request("tool name must match [A-Za-z0-9_-]{1,128}", param);
     }
     return name;
@@ -244,7 +248,7 @@ ToolCall parse_tool_use(const Json& block) {
         bad_request("tool_use blocks must contain a string id", "messages");
     }
     call.id   = block.at("id").get<std::string>();
-    call.name = require_function_name(block, "messages");
+    call.name = require_function_name(block, "messages", false);
     if (!block.contains("input") || !block.at("input").is_object()) {
         bad_request("tool_use blocks must contain an input object", "messages");
     }
