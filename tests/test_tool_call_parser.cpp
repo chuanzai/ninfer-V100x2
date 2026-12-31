@@ -468,6 +468,37 @@ int test_noise_after_call_with_plain_suffix_still_falls_back() {
     return failures;
 }
 
+// 真实退化（会话 session-afbaf110，2026-12-31 17:14，11.6 ninfer req 130）：
+// DSH PTC 模式只声明 run_code，Qwen4 却把 SDK 命名空间写法 tools.skill 直接
+// 写成函数名。此前点号被拒 → 整条回复落回纯文本，DSH 只看到 stop 提前收尾。
+int test_accepts_namespaced_tool_name() {
+    const std::string text =
+        "我先加载抖音视频转写技能，然后处理这个视频链接。"
+        "<tool_call>\n"
+        "<function=tools.skill>\n"
+        "<parameter=name>\n"
+        "douyin-video-transcription\n"
+        "</parameter>\n"
+        "</function>\n"
+        "</tool_call>";
+    const ninfer::serve::ParsedToolCallOutput parsed =
+        ninfer::serve::parse_qwen_tool_call_output(text, 64);
+    int failures = 0;
+    failures += check(parsed.is_tool_call_response, "namespaced tool name parsed as tool response");
+    failures += check(parsed.content == "我先加载抖音视频转写技能，然后处理这个视频链接。",
+                      "namespaced tool name trims content prefix");
+    if (parsed.tool_calls.size() != 1) {
+        return failures + fail("namespaced tool name: expected one call");
+    }
+    failures += check(parsed.tool_calls[0].name == "tools.skill",
+                      "namespaced tool name preserved verbatim");
+    const Json args = Json::parse(parsed.tool_calls[0].arguments_json);
+    failures += check(args.at("name") == "douyin-video-transcription",
+                      "namespaced tool name keeps parameters");
+    failures += check_stream(text, parsed.content);
+    return failures;
+}
+
 } // namespace
 int main() {
     int failures = 0;
@@ -488,6 +519,7 @@ int main() {
     failures += test_repairs_missing_gt_on_closing_tag();
     failures += test_skips_noise_between_parallel_calls();
     failures += test_noise_after_call_with_plain_suffix_still_falls_back();
+    failures += test_accepts_namespaced_tool_name();
     if (failures == 0) { std::cout << "ok\n"; }
     return failures == 0 ? 0 : 1;
 }

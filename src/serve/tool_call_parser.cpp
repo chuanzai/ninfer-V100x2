@@ -59,10 +59,14 @@ std::size_t longest_suffix_prefix(std::string_view text, std::string_view marker
     return 0;
 }
 
+// 真实退化（会话 session-afbaf110，2026-12-31 17:14）：DSH PTC 模式只声明 run_code，
+// Qwen4 却把 SDK 里的命名空间写法直接当函数名写成 <function=tools.skill>。此前点号
+// 被拒 → 整条回复落回纯文本 → DSH 只看到 stop，会话中断。点号放行后原样回给客户端，
+// 客户端会以 unknown tool 回喂模型（并列出真正可直接调用的 run_code），agent 循环继续。
 bool valid_function_name(std::string_view name, std::size_t max_name_length) {
     if (name.empty() || name.size() > max_name_length) { return false; }
     for (const unsigned char c : name) {
-        if (std::isalnum(c) == 0 && c != '_' && c != '-') { return false; }
+        if (std::isalnum(c) == 0 && c != '_' && c != '-' && c != '.') { return false; }
     }
     return true;
 }
