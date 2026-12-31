@@ -1,8 +1,14 @@
 #pragma once
-#include "model.h"
+#include "model_limits.h"
+#include "../apps/calibrate/submission.h"
 #include <SDL3/SDL.h>
 #include <future>
+#include <memory>
+#include <stop_token>
+#include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <thread>
 
 namespace desktop {
 fs::path calibrationTool(const fs::path& dir);
@@ -12,7 +18,7 @@ struct Gpu {
     double utilization = -1, used = -1, total = -1;
 };
 
-// Values 1..10 match Fault in cpu/src/files.rs. 400..599 are HTTP statuses.
+// Values 1..10 and 12 match Fault in cpu/src/files.rs. 400..599 are HTTP statuses.
 // Keep the technical detail for diagnostics and translate the code at draw time.
 struct TransferError : std::runtime_error {
     enum : uint32_t {
@@ -31,7 +37,19 @@ struct TransferError : std::runtime_error {
         LocalFile,
         Metadata,
         Cache,
-        Listener
+        Listener,
+        MissingServer,
+        ServerVersion,
+        Signature,
+        Launcher,
+        Archive = 30,
+        ServerFiles,
+        StartServer,
+        StartCalibrator,
+        Stopping,
+        NoPackage,
+        SourceChanged,
+        PackageContents
     };
 
     uint32_t code;
@@ -53,6 +71,7 @@ struct MonitorTargets {
 };
 
 MonitorTargets monitorTargets(uint32_t pid, const Args& args);
+bool childOwnsConflict(uint32_t pid, const Args& target, int port);
 
 struct Sample {
     enum class Phase { Starting, Loading, Ready, IdleRouter, NoLoad, Unavailable };
@@ -84,21 +103,144 @@ struct Job {
     fs::path staging;
     std::atomic<uint64_t> bytes = 0, total = 0;
     std::atomic<bool> cancel = false;
+    // Keep resume data until the UI accepts the worker's result.
+    std::vector<fs::path> archives;
+    void acceptArchives();
+
+    // Network bytes count the complete bundle. A local pass has its own
+    // denominator and must never credit the same download twice.
+    struct Progress {
+        enum Phase { Transfer, Verify, Copy, Assemble, Extract } phase;
+
+        uint64_t done, size;
+
+        double fraction() const { return size ? std::min(1., double(done) / size) : 0.; }
+    };
+
+    Progress progress() const;
+    void verify(const fs::path& file, const string& digest);
+    void copy(const fs::path& source, const fs::path& dest, uint64_t size);
+    using Part = std::pair<fs::path, uint64_t>;
+    void assemble(const std::vector<Part>& inputs, const fs::path& dest);
+
+    struct Step {
+        Step(Job& job, Progress::Phase phase, uint64_t size);
+        Step(const Step&)            = delete;
+        Step& operator=(const Step&) = delete;
+        ~Step();
+        bool advance(size_t count);
+
+    private:
+        Job& job;
+    };
+
+private:
+    mutable std::mutex guard;
+    std::optional<Progress> local;
 };
 
 void file_io(unsigned operation, const fs::path& input, const string& target);
+void extract_archive(const fs::path& archive, const fs::path& stage,
+                     const std::function<void(const string&)>& record,
+                     const std::function<bool(size_t)>& advance = {});
+// Completed members stay alongside partial downloads until the set is ready.
+uint64_t reserveArchive(uint64_t& available, const fs::path& folder, const string& hash,
+                        uint64_t size);
+fs::path downloadCached(const string& url, const fs::path& folder, const string& hash,
+                        uint64_t size, Job& progress);
+
+// The offer, disk estimate and eventual download share the same ordered assets.
+struct ServerPackage {
+    struct Part {
+        string url, digest;
+        uint64_t bytes;
+    };
+
+    struct Space {
+        uint64_t download = 0, required = 0, available = 0;
+    };
+
+    string tag, filename, platform;
+    uint64_t bytes = 0;
+    std::vector<Part> parts;
+    static ServerPackage select(const Json& release, const string& target);
+    Space space(const fs::path& folder) const;
+    fs::path fetch(const fs::path& stage, Job& job) const;
+};
 void download(const string& url, const fs::path& dest, const string& hash, uint64_t size,
               Job& progress);
-string check_server(const fs::path& folder);
+string check_server(const fs::path& folder, std::stop_token cancel = {});
+
+struct CalibrationReport {
+    using Post = std::function<ninfer::calibrate::ReportResponse(const string&, const string&,
+                                                                 const string&, const string&)>;
+    static ninfer::calibrate::ReportResponse post(const string& url, const string& digest,
+                                                  const string& proof, const string& body);
+    static string destination();
+
+    bool available() const { return !body.empty(); }
+
+    bool busy() const { return upload.valid(); }
+
+    bool accepted   = false;
+    size_t routes   = 0;
+    uint64_t memory = 0;
+    std::optional<TransferError> failure;
+
+    const string& json() const { return body; }
+
+    void prepare(string data);
+    void discard();
+
+    explicit CalibrationReport(Post transport = post) : transport(std::move(transport)) {}
+
+    void send();
+    bool poll();
+
+private:
+    Post transport;
+    string body;
+    std::future<void> upload;
+};
+
+// Keep the server's units and precision. A state arena can hold more than KV.
+struct MemoryPlanSummary {
+    struct Device {
+        string number, weights, state, workspace, cache;
+    };
+
+    std::vector<Device> devices;
+    string pinned, available, vram, kv;
+    uint64_t tokens = 0;
+    // If the server prints only rounded rows, offer an approximation only
+    // when the report accounts for every device and has no host-mapped KV.
+    std::optional<uint64_t> approximateBuffers(const Args& settings) const;
+    bool hostTier = false;
+    static string plainLine(string line);
+    static MemoryPlanSummary read(const string& log);
+};
+
+enum class LaunchMode { Serve, MemoryPlan, Estimate };
 
 class Server {
     SDL_Process* child = nullptr;
-    SDL_IOStream* lease;
+    std::optional<std::weak_ptr<SDL_IOStream>> lease;
+    std::future<SDL_Process*> creation;
+    std::atomic<bool> cancelled = false;
+    bool discardOutput          = false;
+    uint64_t stopDeadline = 0, processStarted = 0;
+    void create(Strings args, fs::path directory, bool separate, uint32_t error);
+    void takeProcess();
+    void signalStop();
+    void release();
     std::future<Sample> probe;
     uint64_t next = 0, generation = 0, probe_generation = 0;
-    string pending;
+    string pending, contribution;
+    bool reviewing = false;
+    std::jthread reportReader;
     void read(bool finished = false);
 public:
+    ModelProbe models;
     Profile launch, effective;
     Args network;
     string name, log;
@@ -106,20 +248,31 @@ public:
     static constexpr size_t historyLimit = 30;
     std::vector<double> rates;
     uint32_t pid() const;
-    explicit Server(SDL_IOStream* lease = nullptr) : lease(lease) {}
+    Server() = default;
+
+    explicit Server(std::weak_ptr<SDL_IOStream> input) : lease(std::move(input)) {}
     Server(const Server&) = delete;
     ~Server();
 
-    bool active() const { return child; }
+    bool launching() const { return creation.valid(); }
+
+    bool cancelling() const { return cancelled; }
+
+    bool active() const { return child || launching(); }
+
+    bool requestStop();
     uint64_t instance() const { return active() ? generation : 0; }
 
-    void calibrate(const fs::path& dir, const string& device, bool report,const string& output={},const string& backend="auto");
+    CalibrationReport report;
+    void calibrate(const fs::path& dir, const string& device, bool preview,
+                   const string& output = {}, const string& backend = "auto");
     uint64_t started = 0;
     bool calibrating = false;
     std::optional<int> exitStatus;
     string status() const;
-    void start(const fs::path& dir, const Catalog& catalog, const Profile& profile,
-               string profile_name);
+    void checkListeners(const Args& target) const;
+    void start(const fs::path& dir, const Catalog& catalog, Profile profile, string profile_name,
+               LaunchMode mode = LaunchMode::Serve);
     void stop();
     bool poll();
 };

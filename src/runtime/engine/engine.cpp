@@ -104,6 +104,12 @@ EngineOptions with_family_context_cache(EngineOptions options) {
     }
     options.suspend.enabled    = false;
     options.context_cache.mode = ContextCacheMode::Legacy;
+    // Image stores budget their actual pages. They have no catalog inventory
+    // to resolve once the layout is known.
+    if (options.context_cache.enabled && !options.context_cache.max_long_anchors_per_continuation) {
+        options.context_cache.max_long_anchors_per_continuation =
+            ContextCacheOptions::kDefaultLongAnchors;
+    }
     if (!options.context_cache.host_cache_sharing) {
         options.context_cache.host_cache_sharing = true;
     }
@@ -1882,21 +1888,24 @@ public:
         StartupPhaseScope finalize_phase(options.startup_observer, StartupPhase::EngineFinalize);
         if (options.purpose == EnginePurpose::CausalScoring) {
             core = std::make_unique<ScoringCore>(*active, device);
-        } else if (options.context_cache.enabled &&
-                   options.context_cache.mode == ContextCacheMode::Hybrid) {
-            core = std::make_unique<HybridGenerationCore>(*active, device, options,
-                                                          std::move(constructed.context_cost));
         } else {
-            auto generation = std::make_unique<GenerationCore>(
-                *active, device, options, std::move(constructed.context_cost));
-            if (options.slot_auto_save.enabled) {
-                generation->set_eviction_sink(
-                    slot_model_binding(options, load),
-                    [this](std::string path, runtime::ModelInstance::ModelContract::SessionSnapshot&& snapshot) {
-                        enqueue_write(std::move(path), std::move(snapshot));
-                    });
+            auto start_generation = [&]<class Generation>() {
+                auto generation = std::make_unique<Generation>(
+                    *active, device, options, std::move(constructed.context_cost));
+                if (options.slot_auto_save.enabled) {
+                    generation->set_eviction_sink(
+                        slot_model_binding(options, load),
+                        [this](std::string path, runtime::ModelInstance::ModelContract::SessionSnapshot&& snapshot) {
+                            enqueue_write(std::move(path), std::move(snapshot));
+                        });
+                }
+                core = std::move(generation);
+            };
+            if (options.context_cache.mode == ContextCacheMode::Hybrid) {
+                start_generation.template operator()<HybridGenerationCore>();
+            } else {
+                start_generation.template operator()<GenerationCore>();
             }
-            core = std::move(generation);
         }
         finalize_phase.complete();
     }
@@ -2022,11 +2031,6 @@ public:
                 "session slots require a generation Engine with the legacy context cache");
         }
         return **generation;
-    }
-
-    [[nodiscard]] const GenerationCore* legacy_generation_core() const noexcept {
-        const auto* generation = std::get_if<std::unique_ptr<GenerationCore>>(&core);
-        return generation == nullptr ? nullptr : generation->get();
     }
 
     // The model's frontend and prompt capacity, whichever family it is.
@@ -2746,6 +2750,20 @@ SlotSaveResult Engine::save_slot(std::uint32_t slot, const std::string& path,
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         return result;
     }
+    if (auto* hybrid = std::get_if<std::unique_ptr<Impl::HybridGenerationCore>>(&impl_->core)) {
+        auto record = (*hybrid)->save_branch(
+            slot, slot_model_binding(impl_->options, impl_->load), expected_digest, path,
+            [&] { impl_->spill_guard.claim(path); });
+        result.bytes = write_snapshot_file(path, record.bytes);
+        if (impl_->options.slot_auto_save.enabled) {
+            impl_->spill_guard.note_authoritative(path, record.tokens);
+        }
+        result.tokens = record.tokens;
+        result.session_digest = std::move(record.session_digest);
+        result.seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        return result;
+    }
     auto snapshot = impl_->generation_core().save_slot(
         slot, slot_model_binding(impl_->options, impl_->load), expected_digest, path,
         [&] { impl_->spill_guard.claim(path); });
@@ -2780,6 +2798,19 @@ SlotRestoreResult Engine::restore_slot(std::uint32_t slot, const std::string& pa
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         return result;
     }
+    if (auto* hybrid = std::get_if<std::unique_ptr<Impl::HybridGenerationCore>>(&impl_->core)) {
+        auto state = (*hybrid)->restore_branch(
+            slot, snapshot.span(), slot_model_binding(impl_->options, impl_->load), path,
+            [&] { impl_->spill_guard.claim(path); });
+        if (impl_->options.slot_auto_save.enabled) {
+            impl_->spill_guard.note_authoritative(path, state.prompt_tokens);
+        }
+        result.tokens = state.prompt_tokens;
+        result.session_digest = std::move(state.session_digest);
+        result.seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        return result;
+    }
     auto [tokens, digest] = impl_->generation_core().restore_slot(
         slot, snapshot.span(), slot_model_binding(impl_->options, impl_->load), path,
         [&] { impl_->spill_guard.claim(path); });
@@ -2801,6 +2832,11 @@ std::uint32_t Engine::erase_slot(std::uint32_t slot, const std::string& expected
     if (impl_->with_own_core(
             [&](auto& core) { erased = core.erase_slot(slot, expected_digest); })) {
         return erased;
+    }
+    if (auto* hybrid = std::get_if<std::unique_ptr<Impl::HybridGenerationCore>>(&impl_->core)) {
+        return (*hybrid)->erase_branch(
+            slot, expected_digest,
+            [&](const std::string& path) { impl_->spill_guard.claim(path); });
     }
     return impl_->generation_core().erase_slot(
         slot, expected_digest,
@@ -2835,9 +2871,13 @@ std::vector<SlotState> Engine::slot_states() const {
     if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
     std::vector<SlotState> states;
     if (impl_->with_own_core([&](auto& core) { states = core.slot_states(); })) { return states; }
-    // A Hybrid context cache or a scoring Engine has no catalog cells to list.
-    const auto* generation = impl_->legacy_generation_core();
-    return generation != nullptr ? generation->slot_states() : std::vector<SlotState>{};
+    if (const auto* catalog = std::get_if<std::unique_ptr<Impl::GenerationCore>>(&impl_->core)) {
+        return (*catalog)->slot_states();
+    }
+    if (const auto* hybrid = std::get_if<std::unique_ptr<Impl::HybridGenerationCore>>(&impl_->core)) {
+        return (*hybrid)->slot_states();
+    }
+    return {};
 }
 
 MediaCacheSummary Engine::media_cache_summary() const {

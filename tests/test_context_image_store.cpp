@@ -99,7 +99,7 @@ bool loads(Store& store, const std::vector<TokenId>& tokens, std::uint32_t posit
     bool same        = true;
     const auto bytes = store.load(
         tokens, {}, own(),
-        [&](const Header& header, std::span<std::byte* const> pages, std::size_t pb) {
+        [&](const Header& header, std::span<std::byte* const> pages, std::size_t pb, std::size_t) {
             same = header.position == position;
             for (std::uint64_t at = 0; same && at < image_bytes(position); ++at) {
                 same = pages[at / pb][at % pb] == pattern(seed, at);
@@ -156,6 +156,138 @@ void check_disk_files_match(Store& store, const std::filesystem::path& dir) {
     check(store.disk_used() == bytes, "disk accounting matches the files on disk");
 }
 
+void check_prefix_paths() {
+    Store store;
+    configure(store, 20, {}, false);
+    const auto any = [](const auto&) { return true; };
+    const auto add = [&](const std::vector<TokenId>& tokens, std::vector<ContextMediaMark> media) {
+        const auto n = static_cast<std::uint32_t>(tokens.size());
+        check(store.put(tokens, media, PrefixReusePath::PrivateEndpoint, n, own(), save(n, n))
+                  .has_value(), "store a distinct branch");
+    };
+    auto a = prompt(207);
+    auto b = a;
+    b[203] = -1;
+    const auto base = prompt(72);
+    const std::vector<ContextMediaMark> left{{90, 8, 41}}, right{{90, 8, 42}};
+    add(a, left);
+    add(b, left);
+    add(base, {});
+    add(b, right);
+    check(store.best(b, left, false, any).second == 72 &&
+              store.matched(b, left, false, 0, any) == 206,
+          "an exact match up to logits is longer than its resumable image");
+    check(store.best(b, right, true, any).second == b.size(),
+          "a branched read can resume at the end of its matching media path");
+    check(store.best(a, right, true, any).second == 72 &&
+              store.matched(a, right, true, 0, any) == 203,
+          "a media mismatch does not hide a different branch with compatible media");
+    store.drop_if([&](const auto& image) { return image.tokens == b; });
+    check(store.matched(b, right, true, 0, any) == 90 && store.index(base, {}) &&
+              store.best(a, left, true, any).second == a.size(),
+          "compaction removes stale edges and preserves surviving checkpoints");
+    add(b, right);
+    check(store.matched(b, right, true, 0, any) == b.size(),
+          "a new branch can split a surviving path again");
+}
+
+void check_image_cost() {
+    ninfer::runtime::prefix_cache::ImageCost price;
+    constexpr auto bytes = 120000000U;
+    check(price.pays(110, 0, bytes) && !price.pays(110, 20, bytes),
+          "a branch saves only the work after the previous checkpoint");
+    price.set_transfer_rates({.h2d = 24, .d2h = 4, .spread = 0.1});
+    check(!price.pays(110, 0, bytes) && price.pays(180, 0, bytes),
+          "a slower save raises the break-even point");
+    check(price.pays(110, 20, bytes, 60000000, 100000000) &&
+              !price.pays(110, 20, bytes, 0, 100000000),
+          "a waiting reader replaces a shorter restore but still pays for private state");
+    price.set_transfer_rates({.h2d = 48, .d2h = 48, .spread = 0.5});
+    price.observe_prefill(0, 100);
+    price.observe_prefill(4096, 0);
+    check(!price.pays(110, 0, bytes), "ignore noisy probes and empty samples");
+    price.observe_prefill(2048, 2.048);
+    check(price.pays(36, 0, bytes) && !price.pays(36, 2, bytes),
+          "a slower prompt pays for a shorter branch");
+    for (int i = 0; i < 80; ++i) { price.observe_prefill(2048, 0.2048); }
+    check(!price.pays(180, 0, bytes), "recent prompt work outweighs an old observation");
+}
+
+void check_departures() {
+    const auto a = prompt(3081);
+    auto b = a;
+    ++b[2049];
+    const std::vector<ContextMediaMark> x{{1025, 64, 10}}, y{{1025, 64, 11}};
+    for (bool reverse : {false, true}) {
+        const auto& first = reverse ? a : b;
+        const auto& second = reverse ? b : a;
+        check(Store::common_prefix(first, x, second, x, false) == 2049,
+              "an edit one token into the next page must keep that token");
+        check(Store::common_prefix(first, x, second, y, false) == 1025 &&
+                  Store::common_prefix(first, {}, second, x, false) == 1025,
+              "equal placeholder tokens cannot identify an image");
+    }
+    check(Store::common_prefix(a, {}, a, {}, false) == 3080 &&
+              Store::common_prefix(a, {}, a, {}, true) == 3081,
+          "only a branched read can resume at the entire prompt");
+    struct Peer {
+        std::uint32_t prefilled = 0, anchor_at = 3081;
+        std::vector<std::uint32_t> shared_at{};
+        std::vector<ContextMediaMark> media{};
+    };
+    for (bool reverse : {false, true}) {
+        Peer first, second;
+        (reverse ? first : second).shared_at = {1500};
+        auto pays = [](auto at, auto from) { return at - from >= 1024; };
+        Store::plan_peer(first, second, 1500, 1024, 2048, pays);
+        check(first.shared_at != second.shared_at, "a fixed grid must skip a partial first step");
+        Store::plan_peer(first, second, 1500, 1024, 0, pays);
+        Store::plan_peer(second, first, 1500, 1024, 0, pays);
+        Store::plan_peer(first, second, 2200, 1024, 0, pays);
+        check(first.shared_at == std::vector<std::uint32_t>{1500} &&
+                  first.shared_at == second.shared_at,
+              "share a first-step fork once and price the next cut from that fork");
+    }
+    // Two questions agree on the first digit of an entry number. The third
+    // differs one token earlier. A prediction must still serve that reader.
+    auto next = a;
+    ++next[2048];
+    const auto predicted = Store::predicted_departure(
+        Store::common_prefix(a, {}, b, {}, false), 1024, 3081, 128, 0, {}, {});
+    check(predicted > 1024 && predicted <= Store::common_prefix(a, {}, next, {}, false),
+          "a partial number must not lock out the next sibling");
+    check(Store::predicted_departure(1535, 1280, 3081, 128, 0, {}, {}) == 1535 &&
+              !Store::predicted_departure(1535, 1280, 3081, 128, 512, {}, {}) &&
+              Store::predicted_departure(2049, 0, 3081, 128, 0, x, {}) == 2048,
+          "a prediction can use a partial grain only outside a fixed grid");
+    check(Store::departure_point(2049, 0, 3081, 128, 0, x, {}) == 2049 &&
+              Store::departure_point(2049, 0, 3081, 128, 512, x, {}) == 2048 &&
+              Store::departure_point(1060, 0, 3081, 128, 0, x, {}) == 1025 &&
+              !Store::departure_point(2049, 2048, 3081, 128, 0, x, {}),
+          "only useful, media-safe checkpoints can split a prompt");
+}
+
+void check_branch_history() {
+    Store store;
+    configure(store, 8, {}, false);
+    const auto tokens = prompt(4096);
+    auto changed = tokens;
+    ++changed[2000];
+    const std::vector<ContextMediaMark> media{{128, 128, 10}}, other{{128, 128, 11}};
+    const auto recall = [&](const auto& text, const auto& marks, unsigned at, unsigned id,
+                            unsigned grid = 0) {
+        return store.remember_departure(text, marks, {id, 0}, at, 0, 4096, 256, grid, {}, {});
+    };
+    check(recall(tokens, media, 2317, 1) == 2317 &&
+              recall(tokens, media, 0, 1) == 2317 && store.images().empty(),
+          "a branch hint can survive without retaining an image");
+    check(!recall(changed, media, 0, 1) && !recall(tokens, other, 0, 1) &&
+              !recall(tokens, media, 0, 2), "isolate token, media and adapter histories");
+    check(!recall(tokens, media, 0, 1, 4096), "a remembered branch must fit the executor grid");
+    store.clear_history();
+    check(!recall(tokens, media, 0, 1), "reset the history with the image cache");
+}
+
 void check_host_budget() {
     // Two images fit in eight pages; a third drops the least recently used without a disk tier.
     Store store;
@@ -165,6 +297,7 @@ void check_host_budget() {
         const std::vector<TokenId>& prompt_tokens;
         std::vector<std::uint32_t> shared_at;
         std::uint32_t prefilled = 0, reused = 0;
+        std::vector<ContextMediaMark> media{};
     };
     Reader reader{c, {100, 200}}, peer{c, {100, 200}};
     peer.prefilled = 100;
@@ -177,6 +310,11 @@ void check_host_budget() {
     check(store.waiting_for_prefix(reader, peer) &&
               !store.waiting_for_prefix(reader, Reader{edited, {100, 200}}),
           "wait only through matching tokens");
+    peer.media = {{135, 32, 1}};
+    reader.media = {{135, 32, 2}};
+    check(!store.waiting_for_prefix(reader, peer), "never wait for a different image");
+    reader.media = peer.media;
+    check(store.waiting_for_prefix(reader, peer), "equal media can share the next checkpoint");
     peer.prefilled = 200;
     check(!store.waiting_for_prefix(reader, peer), "the deepest common checkpoint is ready");
     check(store.put(a, {}, PrefixReusePath::PrivateEndpoint, 100, own(), save(100, 1)).has_value(),
@@ -206,7 +344,7 @@ void check_retention(const std::filesystem::path& root) {
         return store.put(tokens, {}, PrefixReusePath::PrivateEndpoint, n, writer, save(n, n));
     };
     const auto read = [](Store& store, const auto& tokens, Store::Lineage& lineage) {
-        check(store.load(tokens, {}, lineage, [](auto&, auto, auto) {}).has_value(),
+        check(store.load(tokens, {}, lineage, [](auto&, auto, auto, std::size_t) {}).has_value(),
               "a requested image restores");
     };
     for (bool branch : {false, true}) {
@@ -404,7 +542,7 @@ void check_refused_copies(const std::filesystem::path& root) {
     const auto refused_load = [](Store& store, const std::vector<TokenId>& tokens) {
         try {
             (void)store.load(tokens, {}, own(),
-                             [](const Header&, std::span<std::byte* const>, std::size_t) {
+                             [](const Header&, std::span<std::byte* const>, std::size_t, std::size_t) {
                                  throw HostCopyRefused();
                              });
         } catch (const ninfer::RequestError& error) {
@@ -461,8 +599,8 @@ void check_refused_copies(const std::filesystem::path& root) {
         (void)store.put(b, {}, PrefixReusePath::PrivateEndpoint, 200, own(), save(200, 2));
         check(refused_load(store, a) && store.index(a, {}) && loads(store, a, 100, 1),
               "with a disk tier the image of a refused load reads back from its file");
-        const auto best = [&] { return store.best([](const auto&) { return 1U; }).second; };
-        check(best() == 1 && refused_load(store, a) && store.index(a, {}) &&
+        const auto best = [&] { return store.best(a, {}, true, [](const auto&) { return true; }).second; };
+        check(best() == a.size() && refused_load(store, a) && store.index(a, {}) &&
                   store.host_budget() == 0 && best() == 0 && store.copies_refused() == 2,
               "an image on disk that the smaller budget has no room for serves no prompt");
     }
@@ -550,9 +688,7 @@ void check_disk_tier(const std::filesystem::path& root) {
         check(store.host_used() <= 8 * kPage && store.host_pinned() <= 8 * kPage,
               "the evictions stay within the host budget");
         check(store.images().size() == 3, "a spilled image stays in the store");
-        const auto [served, length] = store.best([&](const Store::Image& image) {
-            return image.tokens == a ? 100U : 0U;
-        });
+        const auto [served, length] = store.best(a, {}, true, [](const auto&) { return true; });
         check(length == 0, "without restore a prompt does not resume from the disk tier");
         check(loads(store, a, 100, 1), "a spilled image reads back from its file");
         check(store.host_used() <= 8 * kPage, "reading it back stays within the budget");
@@ -578,9 +714,7 @@ void check_disk_tier(const std::filesystem::path& root) {
         Store store;
         configure(store, 8, dir, true);
         check(store.images().size() == on_disk(dir), "the scan indexes every file");
-        const auto [served, length] = store.best([&](const Store::Image& image) {
-            return image.tokens == a ? 100U : 0U;
-        });
+        const auto [served, length] = store.best(a, {}, true, [](const auto&) { return true; });
         check(length == 100, "with restore a prompt resumes from the disk tier");
         check(loads(store, a, 100, 1), "the scanned image reads back");
     }
@@ -994,7 +1128,7 @@ void check_records(const std::filesystem::path& root) {
               "an adopted record keeps its tokens and media");
         bool same        = false;
         const auto bytes = store.load(a, media, own(),
-                                      [&](const Header& h, auto pages, std::size_t pb) {
+                                      [&](const Header& h, auto pages, std::size_t pb, std::size_t) {
             same = h.position == 150;
             for (std::uint64_t i = 0; same && i < image_bytes(150); ++i) {
                 same = pages[i / pb][i % pb] == pattern(5, i);
@@ -1062,6 +1196,23 @@ void check_records(const std::filesystem::path& root) {
 }
 
 void check_cache_file(const std::filesystem::path& root) {
+    {
+        const auto limited = root / "limited.cache";
+        struct Lane { std::uint64_t last_used; };
+        const std::array<Lane, 3> lanes{{{8}, {1}, {3}}};
+        Store store;
+        configure(store, 4, {}, false);
+        ninfer::runtime::persist_context_cache(store, limited, "recent", {}, {}, [&] {
+            ninfer::runtime::retire_in_use_order(lanes, [&](std::uint32_t s) {
+                (void)store.put(prompt(100, 1 + s), {}, PrefixReusePath::PrivateEndpoint,
+                                100, own(), save(100, 1 + s));
+            });
+        });
+        Store restored;
+        configure(restored, 4, {}, false);
+        check(restored.load_file(limited, "recent") == 1 && loads(restored, prompt(100), 100, 1),
+              "the latest request survives a one-image restart budget in lane zero");
+    }
     const auto file = root / "prefix.cache";
     const auto a = prompt(100), b = prompt(200);
     {
@@ -1160,7 +1311,7 @@ struct Chat {
         bool same        = true;
         const auto found = store.load(
             tokens, {}, lineage,
-            [&](const Header& header, std::span<std::byte* const> host, std::size_t page) {
+            [&](const Header& header, std::span<std::byte* const> host, std::size_t page, std::size_t) {
                 same = header.position == position;
                 for (std::uint64_t i = 0; same && i < bytes(position); ++i) {
                     same = host[i / page][i % page] == saved.at(position, i);
@@ -1171,6 +1322,47 @@ struct Chat {
 };
 
 void check_conversation_tree() {
+    {
+        Store local;
+        ContextImageStoreOptions options;
+        options.host_budget = 8 * kPage;
+        options.stable_bytes = Chat::stable;
+        local.configure(options, "delta", Chat::bytes, {});
+        Chat branch{{7, 8, 9}};
+        const auto a = prompt(200);
+        const auto b = prompt(300);
+        branch.save(local, a, 200);
+        std::vector<std::uint32_t> cuts{205, 210};
+        local.filter_candidates(cuts, 200, &branch.lineage);
+        check(cuts == std::vector<std::uint32_t>{205},
+              "a retained parent pays only for the delta, a planned cut does not");
+        auto rewound = branch.lineage;
+        local.trim(rewound, 100);
+        check(!local.pays_after_resume(205, 200, &rewound),
+              "a rewind invalidates credit for a previously restored image");
+        branch.save(local, b, 300);
+        const auto restore = [&](const auto& tokens, std::size_t skip) {
+            const auto used = local.load(tokens, {}, branch.lineage,
+                [&](const Header& header, auto pages, std::size_t page, std::size_t first) {
+                    check(first == skip, "restore skips only immutable pages on the same lane");
+                    for (auto i = first * page; i < Chat::bytes(header.position); ++i) {
+                        if (pages[i / page][i % page] != branch.at(header.position, i)) {
+                            check(false, "branch restore returned the wrong tail");
+                            break;
+                        }
+                    }
+                });
+            check(used && *used == Chat::bytes(tokens.size()) - skip * kPage,
+                  "restore traffic excludes resident pages");
+        };
+        restore(a, 2);
+        restore(b, 2);
+        local.trim(branch.lineage, 150);
+        restore(a, 1);
+        local.trim(branch.lineage, 0);
+        restore(b, 0);
+    }
+
     Store store;
     ContextImageStoreOptions options;
     options.host_budget  = 8 * kPage;
@@ -1325,6 +1517,36 @@ void check_sharing(const std::filesystem::path& root) {
               "a sequence whose pages went copies a whole image");
     }
     {
+        // A three-page parent and a five-page child fit in six pages only while
+        // they share their stable prefix. Evict the parent, then bring it back with
+        // the child pinned. A full allocation would fail.
+        Store store;
+        configure_sharing(store, 6, root / "disk-rejoin");
+        Chat source{.pages = {1, 2, 3, 4}, .lineage = {}};
+        (void)source.save(store, a, 200);
+        (void)source.save(store, b, 400);
+        auto child = store.protect(store.index(b, {}).value());
+        Chat pressure{};
+        check(pressure.save(store, prompt(50, 19), 50) == Chat::bytes(50),
+              "pressure evicts the parent alone");
+        check(store.images()[store.index(a, {}).value()].pages.empty(),
+              "the parent has only its disk record");
+        check(Chat{}.load(store, a, 200, source) && store.host_used() == 6 * kPage,
+              "disk restores only the private tail when the child still holds the prefix");
+        check(Chat{}.load(store, b, 400, source), "the pinned child keeps its own tail");
+        check(pressure.save(store, prompt(50, 20), 50) == 0,
+              "a speculative save cannot displace the restored parent");
+        check(Chat{}.load(store, prompt(50, 19), 50, pressure),
+              "a required restore can displace the parent again");
+        child.reset();
+        store.drop_if([&](const auto& image) { return image.tokens != a; });
+        check(store.host_used() == 0, "a disk record keeps no host page alive");
+        Chat recycled{.pages = {8, 9, 10, 11}, .lineage = {}};
+        (void)recycled.save(store, d, 300);
+        check(Chat{}.load(store, a, 200, source),
+              "a recycled page address cannot revive an expired prefix");
+    }
+    {
         // The disk tier's files hold whole images, at a clean stop as many as the budget would
         // hold apart: of these two, eight pages together, the later one.
         const auto dir = root / "disk-shared";
@@ -1463,7 +1685,7 @@ void check_identity(const std::filesystem::path& root) {
         bool same        = true;
         const auto bytes = store.load(
             tokens, {}, lineage,
-            [&](const KeyedHeader& header, std::span<std::byte* const> pages, std::size_t pb) {
+            [&](const KeyedHeader& header, std::span<std::byte* const> pages, std::size_t pb, std::size_t) {
                 same = header.key == key;
                 for (std::uint64_t at = 0; same && at < image_bytes(100); ++at) {
                     same = pages[at / pb][at % pb] == pattern(seed, at);
@@ -1632,7 +1854,7 @@ void check_history(const std::filesystem::path& root) {
     std::optional<Image> back;
     (void)store.load(
         a, {}, lineage,
-        [&](const Image& image, std::span<std::byte* const>, std::size_t) { back = image; });
+        [&](const Image& image, std::span<std::byte* const>, std::size_t, std::size_t) { back = image; });
     check(back && back->position == 100 && back->history.count == 5 &&
               std::memcmp(back->history.ids, saved.history.ids, sizeof(saved.history.ids)) == 0,
           "an image comes back from the disk tier with its n-gram history");
@@ -1677,6 +1899,10 @@ int main() {
     try {
         check_message_checkpoint();
         check_steps();
+        check_prefix_paths();
+        check_image_cost();
+        check_departures();
+        check_branch_history();
         check_host_budget();
         check_retention(root);
         check_pin_ahead();

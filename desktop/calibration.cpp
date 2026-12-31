@@ -20,6 +20,34 @@ constexpr Mode modes[] = {
      "Перед каждым запуском сервер заново сравнивает все варианты вычислений. Запуск займёт больше "
      "времени."}};
 
+// Put the device and version first. Keep each route's width bands together.
+// The copy action and upload use the unmodified compact bytes from the utility.
+Strings inspectReport(const string& data) {
+    auto json = Json::parse(data);
+    Strings lines{"{"};
+    auto append = [&](const string& line) {
+        // Leave room for the line number at the minimum window width.
+        if (line.size() <= 42 || textWidth(line, 13) <= 620)
+            lines.push_back(line);
+        else
+            for (auto& part : wrapText(line, 620, 13, false)) lines.push_back(std::move(part));
+    };
+    for (auto& [key, value] : json.items()) {
+        if (!value.is_object()) append("  " + Json(key).dump() + ": " + value.dump() + ",");
+    }
+    for (string field : {"rates", "confirmations", "dependencies", "revisions", "routes"}) {
+        lines.push_back("  " + Json(field).dump() + ": {");
+        const auto& group = json.at(field);
+        for (auto it = group.begin(); it != group.end(); ++it) {
+            append("    " + Json(it.key()).dump() + ": " + it->dump() +
+                   (std::next(it) == group.end() ? "" : ","));
+        }
+        lines.push_back(field == "routes" ? "  }" : "  },");
+    }
+    lines.push_back("}");
+    return lines;
+}
+
 const Device* findDevice(const Inventory& list, const string& id) {
     for (auto& d : list.devices)
         if (d.number() == id) return &d;
@@ -31,6 +59,16 @@ string App::modeTitle(const string& key) const {
     for (auto& mode : modes)
         if (mode.key == key) return t(mode.name);
     return key;
+}
+
+void App::layoutModes() {
+    for (const auto& mode : modes)
+        if (serverHelp.listed("device-profile", mode.key))
+            referenceModes.push_back(
+                {mode.key, t(mode.name), wrapText(t(mode.detail), 460, 14, false)});
+    for (const auto& key : catalog.options.at("device-profile").addedChoices)
+        referenceModes.push_back(
+            {key, key, wrapText(t("Параметр из справки установленного сервера"), 460, 14, false)});
 }
 
 void App::refreshDevices() {
@@ -53,46 +91,48 @@ const Inventory& App::devices() {
     return compatible;
 }
 
-void App::deviceMenu(bool measurement, float anchor, size_t offset) {
+void App::deviceMenu(bool measurement, float anchor) {
     auto& list = devices();
     if (list.devices.empty() || previewFailed) {
         diagnosticsTab(Tab::GPU);
         return;
     }
-    size_t count = std::max(3, int((h - 62) / 36) - 1);
-    auto end     = std::min(list.devices.size(), offset + count);
+    const auto& args = draftSettings();
+    auto current     = measurement && !measureId.empty() ? measureId : get(args, "device", "0");
+    if (measurement && measureId.empty() && !findDevice(list, current))
+        current = list.devices.front().number();
+    if (!measurement && (args.contains("devices") || args.contains("copies"))) current.clear();
+    int selected = -1;
     Strings labels, ids;
-    for (size_t i = offset; i < end; ++i) {
-        labels.push_back(list.devices[i].label());
-        ids.push_back(list.devices[i].number());
+    for (const auto& device : list.devices) {
+        if (device.number() == current) selected = int(labels.size());
+        labels.push_back(device.label());
+        ids.push_back(device.number());
     }
-    if (list.devices.size() > count) labels.push_back(t("Ещё видеокарты…"));
-    menu(measurement ? left : right - 530, anchor, 478, labels,
-         [this, measurement, anchor, end, ids](int index) {
-             if (size_t(index) == ids.size()) {
-                 deviceMenu(measurement, anchor, end < devices().devices.size() ? end : 0);
-                 return;
-             }
-             auto id = ids.at(index);
-             require(findDevice(devices(), id), t("Видеокарта недоступна"));
-             if (measurement) {
-                 measureId  = id;
-                 sendReport = false;
-             } else {
-                 auto& args = state.draft.values;
-                 if (args.contains("devices") || args.contains("copies")) {
-                     if (!confirm(t("Видеокарта"), t("Заменить список видеокарт одной картой?"),
-                                  t("Заменить")))
-                         return;
-                     args.erase("devices");
-                     args.erase("copies");
-                 }
-                 args["device"] = id;
-             }
-         });
+    menu(
+        measurement ? left : right - 530, anchor, 478, std::move(labels),
+        [this, measurement, ids = std::move(ids)](int index) {
+            auto id = ids.at(index);
+            require(findDevice(devices(), id), t("Видеокарта недоступна"));
+            if (measurement) {
+                measureId     = id;
+                prepareReport = false;
+            } else {
+                auto& args = state.draft.values;
+                if (args.contains("devices") || args.contains("copies")) {
+                    if (!confirm(t("Видеокарта"), t("Заменить список видеокарт одной картой?"),
+                                 t("Заменить")))
+                        return;
+                    args.erase("devices");
+                    args.erase("copies");
+                }
+                args["device"] = id;
+            }
+        },
+        {}, selected, measurement ? MenuAnchor::Left : MenuAnchor::Right);
 }
 
-void App::deviceGroup(string key, float anchor, string selection, size_t offset) {
+void App::deviceGroup(string key, float anchor, string selection) {
     auto& list = devices();
     if (list.devices.empty() || previewFailed) {
         diagnosticsTab(Tab::GPU);
@@ -120,28 +160,22 @@ void App::deviceGroup(string key, float anchor, string selection, size_t offset)
         labels.push_back(label);
         actions.push_back(token);
     };
-    Strings choices;
-    for (auto& d : list.devices)
-        if ((common & d.backends) &&
-            (!copies || std::find(used.begin(), used.end(), d.number()) == used.end()))
-            choices.push_back(d.number());
-    if (width < 8) {
-        size_t count = std::max(3, int((h - 62) / 36) - 4);
-        for (size_t i = offset; i < std::min(offset + count, choices.size()); ++i) {
-            auto& id = choices[i];
-            add(findDevice(list, id)->label(), selection + (width ? "," : "") + id);
-        }
-        if (choices.size() > count) add(t("Ещё видеокарты…"), "more");
+    bool canAdd = false;
+    for (const auto& d : list.devices) {
+        if (!(common & d.backends) ||
+            (copies && std::find(used.begin(), used.end(), d.number()) != used.end()))
+            continue;
+        canAdd = true;
+        if (width < 8) add(d.label(), selection + (width ? "," : "") + d.number());
     }
     if (!selection.empty()) {
-        if (copies && width && groups < 8 && !choices.empty())
-            add(t("Новая копия модели"), selection + ";");
+        if (copies && width && groups < 8 && canAdd) add(t("Новая копия модели"), selection + ";");
         add(t("Убрать последнюю") + "   ·   " + fit(selection, 260, 14), "undo");
         if (!copies || (groups > 1 && !pendingCopy))
             add(t("Применить список") + "   ·   " + fit(selection, 265, 14), "apply");
     }
-    menu(right - 530, anchor, 478, labels,
-         [this, key, anchor, selection, actions, offset, count = choices.size()](int i) {
+    menu(right - 530, anchor, 478, std::move(labels),
+         [this, key, anchor, selection, actions = std::move(actions)](int i) {
              auto action = actions.at(i);
              if (action == "apply") {
                  auto& args = state.draft.values;
@@ -155,9 +189,6 @@ void App::deviceGroup(string key, float anchor, string selection, size_t offset)
                      }
                  for (auto other : {"device", "devices", "copies"}) args.erase(other);
                  args[key] = selection;
-             } else if (action == "more") {
-                 auto next = offset + std::max(3, int((h - 62) / 36) - 4);
-                 deviceGroup(key, anchor, selection, next < count ? next : 0);
              } else if (action == "undo") {
                  auto pos = selection.find_last_of(",;");
                  deviceGroup(key, anchor, pos == string::npos ? "" : selection.substr(0, pos));
@@ -215,6 +246,132 @@ void App::gpuSetting(const string& key, float mid) {
         key);
 }
 
+void App::reviewCalibration() {
+    auto& report    = calibrator.report;
+    const auto span = right - left;
+    if (!reportLines.empty()) {
+        glyphButton(
+            left, top, 175, CUI_ICON_ARROW_LEFT, t("К отчёту"),
+            [this] {
+                reportLines.clear();
+                focus  = -1;
+                scroll = destination = 0;
+            },
+            false, true);
+        targets.back().id = "report-back";
+        scene.text(left + 196, top + 9, span - 407,
+                   "ninfer.calibration-report   ·   v" +
+                       std::to_string(ninfer::calibrate::report_version),
+                   p.muted, 13, true);
+        glyphButton(
+            right - 205, top, 205, CUI_ICON_COPY, t("Копировать") + " JSON",
+            [this] { copyText(calibrator.report.json()); }, false, true);
+        targets.back().id = "report-copy";
+        top += 46;
+        scene.clip(top, bottom);
+        scene.box(left, top, span, bottom - top, p.panel, 8);
+        y         = top + 12 - scroll;
+        int first = std::max(0, int((scene.top - y) / 20));
+        int end   = std::min(int(reportLines.size()), int((bottom - y) / 20) + 1);
+        for (int i = first; i < end; ++i) {
+            float pos = y + i * 20;
+            scene.endText(left + 3, left + 63, pos, number(i + 1), p.muted, 12);
+            scene.text(left + 85, pos, span - 99, reportLines[i], p.text, 13);
+        }
+        y += reportLines.size() * 20 + 12;
+        return;
+    }
+    const auto address = CalibrationReport::destination();
+    const auto disclosure =
+        t("Разработчик сможет использовать результаты для встроенных профилей GPU.");
+    const auto privacy = t("В отчёте нет UUID, путей и запросов. Сервис использует IP-адрес для "
+                           "ограничения частоты отправки.");
+    auto paragraph     = [&](const string& text, Ink ink) {
+        for (auto& line : wrapText(text, span - 8, 14, false)) {
+            if (visible(21)) scene.text(left + 2, y, span - 4, line, ink, 14);
+            y += 21;
+        }
+    };
+    if (visible(38)) {
+        scene.icon(left + 2, y + 9, CUI_ICON_CIRCLE_CHECK, p.green, 17);
+        scene.text(left + 27, y + 9, span - 30, t("Профиль сохранён на компьютере"), p.green, 14,
+                   true);
+    }
+    y += 40;
+    if (visible(106)) {
+        scene.box(left, y, span, 106, p.panel, 8);
+        scene.icon(left + 16, y + 14, CUI_ICON_FILE_TEXT, p.link, 18);
+        scene.text(left + 42, y + 14, span - 58, fit(calibrationLabel, span - 60, 15, true), p.text,
+                   15, true);
+        float x = left + 17, col = (span - 34) / 3;
+        auto metric = [&](const string& key, const string& value) {
+            scene.text(x, y + 45, col - 6, key, p.muted, 13);
+            scene.text(x, y + 66, col - 6, value, p.text, 17, true);
+            x += col;
+        };
+        metric("VRAM", amount(report.memory << 20));
+        metric(t("Измерено настроек"), number(report.routes));
+        metric(t("Размер отчёта"), amount(report.json().size()));
+    }
+    y += 118;
+    heading("Отчёт разработчику");
+    scene.icon(left + 2, y + 2, CUI_ICON_LOCK, p.link, 15);
+    scene.text(left + 25, y, span - 25, address, p.text, 14, true);
+    y += 29;
+    paragraph(disclosure, p.text);
+    paragraph(t("В отчёт входят характеристики GPU, версии CUDA и NInfer-all, замеры и выбранные "
+                "алгоритмы."),
+              p.text);
+    y += 5;
+    paragraph(privacy, p.muted);
+    y += 14;
+    if (report.failure) {
+        paragraph(t("Получение отчёта не подтверждено"), p.warning);
+        paragraph(failureText(*report.failure), p.warning);
+        y += 9;
+    }
+    if (visible(34)) {
+        auto label              = t("Показать JSON");
+        const auto inspectWidth = textWidth(label, 13, true) + 52;
+        glyphButton(
+            left, y, inspectWidth, CUI_ICON_CODE, label,
+            [this] {
+                reportLines = inspectReport(calibrator.report.json());
+                scroll = destination = 0;
+                focus                = -1;
+            },
+            false, true);
+        targets.back().id = "report-json";
+        if (report.busy()) {
+            scene.endText(left + inspectWidth, right, y + 9, t("Отправка отчёта…"), p.link, 14);
+        } else {
+            auto send  = t(report.failure ? "Повторить отправку" : "Отправить отчёт");
+            auto local = t(report.failure ? "Завершить без повтора" : "Оставить на компьютере");
+            float sendWidth  = textWidth(send, 13, true) + 52;
+            float localWidth = textWidth(local, 13, true) + 30;
+            button(right - sendWidth - 10 - localWidth, y, localWidth, local, [this] {
+                calibrator.report.discard();
+                reportLines.clear();
+                scroll = destination = 0;
+                toast(t("Профиль сохранён на компьютере"));
+            });
+            targets.back().id = "report-discard";
+            glyphButton(
+                right - sendWidth, y, sendWidth, CUI_ICON_SEND, send,
+                [this, address, disclosure, privacy, send] {
+                    if (confirm(t("Отчёт разработчику"),
+                                calibrationLabel + "\n" + address + "\n\n" + disclosure + "\n" +
+                                    privacy,
+                                send))
+                        calibrator.report.send();
+                },
+                true);
+            targets.back().id = "report-submit";
+        }
+    }
+    y += 48;
+}
+
 void App::calibration() {
     auto& args    = draftSettings();
     auto mode     = get(args, "device-profile", "auto");
@@ -239,7 +396,8 @@ void App::calibration() {
         }
     }
     heading("При запуске сервера");
-    for (auto& item : modes) {
+    auto drawMode = [&](const Mode& item) {
+        if (!serverHelp.listed("device-profile", item.key)) return;
         bool selected = !previewFailed && mode == item.key;
         auto detail   = t(item.detail);
         float room    = span - 70;
@@ -271,7 +429,8 @@ void App::calibration() {
                       : over   ? p.raised
                                : p.panel,
                       7);
-            scene.text(left + 49, y + 9, room, t(item.name), selected ? p.link : p.text, 14, true);
+            scene.text(left + 49, y + 9, room, item.name ? t(item.name) : string(item.key),
+                       selected ? p.link : p.text, 14, true);
             float ly = y + 32;
             for (auto& text : lines) {
                 scene.text(left + 49, ly, room + 2, text, p.muted, 13);
@@ -283,7 +442,10 @@ void App::calibration() {
                 "mode-" + string(item.key));
         }
         y += height + 3;
-    }
+    };
+    for (const auto& item : modes) drawMode(item);
+    for (const auto& key : catalog.options.at("device-profile").addedChoices)
+        drawMode({key.c_str(), nullptr, "Параметр из справки установленного сервера"});
     y += 7;
     heading("Разовая калибровка");
     scene.text(left + 2, y, span - 4,
@@ -295,19 +457,24 @@ void App::calibration() {
     auto gpu   = findDevice(list, id);
     if (!gpu && !list.devices.empty() && measureId.empty()) gpu = &list.devices.front();
     bool running = calibrator.active();
-    bool blocked = server.active() || pending || task.valid() || prepared;
+    bool blocked =
+        verifying || server.active() || planner.active() || pending || task.valid() || prepared;
     std::error_code ec;
     bool setup = state.server.empty() || !fs::is_regular_file(calibrationTool(state.server), ec);
     bool badConfig = previewFailed;
-    string reason  = running               ? t("В работе")
-                     : !list.issue.empty() ? t(list.issue)
-                     : badConfig           ? t("Проверьте файл настроек")
-                     : setup               ? t("Утилита калибровки не установлена")
-                     : blocked             ? t(server.active() ? "Сначала остановите сервер"
-                                                               : "Дождитесь завершения обновления")
-                     : !gpu                ? t("Видеокарта недоступна")
-                                           : t("Для измерения освободите GPU");
-    if (!gpu || blocked || badConfig || setup) sendReport = false;
+    string reason  = calibrator.cancelling()  ? t("Отмена операции…")
+                     : calibrator.launching() ? t("Запуск процесса…")
+                     : running                ? t("В работе")
+                     : verifying              ? t("Проверка версии сервера…")
+                     : !list.issue.empty()    ? t(list.issue)
+                     : badConfig              ? t("Проверьте файл настроек")
+                     : setup                  ? t("Утилита калибровки не установлена")
+                     : planner.active()       ? t("Идёт расчёт памяти")
+                     : blocked ? t(server.active() ? "Сначала остановите сервер"
+                                                   : "Дождитесь завершения обновления")
+                     : !gpu    ? t("Видеокарта недоступна")
+                               : t("Для измерения освободите GPU");
+    if (!gpu || blocked || badConfig || setup || !serverHelp.reportPreview) prepareReport = false;
     bool ready = !running && !blocked && gpu && !setup && !badConfig;
     if (!list.devices.empty() || running) {
         float width = std::clamp(span * .46f, 322.f, 440.f);
@@ -321,32 +488,31 @@ void App::calibration() {
                 left, y, width, 37, [this, anchor = y + 42] { deviceMenu(true, anchor); },
                 "measure-device");
         }
-        if (running)
-            button(right - 190, y + 1, 190, t("Остановить"), [this] {
-                if (confirm("ninfer-calibrate", t("Остановить профилирование?"), t("Остановить")))
-                    calibrator.stop();
-            });
+        if (running && !calibrator.cancelling())
+            button(right - 190, y + 1, 190,
+                   t(calibrator.launching() ? "Отменить запуск" : "Остановить"), [this] {
+                       if (confirm("ninfer-calibrate", t("Остановить профилирование?"),
+                                   t("Остановить")))
+                           calibrator.requestStop();
+                   });
         else if (ready && visible(34)) {
             button(
                 right - 208, y + 1, 208, t("Начать калибровку"),
                 [this, id = gpu->number(), label = gpu->label()] {
+                    checkRecovery();
                     require(!server.active() && !pending && !task.valid() && !prepared,
                             t("Сначала остановите сервер"));
                     auto& settings = draftSettings();
                     require(!previewFailed && findDevice(devices(), id),
                             t("Видеокарта недоступна"));
-                    bool send   = sendReport;
-                    sendReport  = false;
+                    bool preview  = prepareReport && serverHelp.reportPreview;
+                    prepareReport = false;
                     auto output = get(settings, "device-profile-path");
                     string info = label + "\n" + t("Для измерения освободите GPU") + "\n" +
                                   (output.empty() ? t("Кэш пользователя") : output);
-                    if (send)
-                        info += "\nhttps://ninfer-all.selit.ski/v1/ninfer/profiles\n" +
-                                t("Отчёт содержит модель GPU, версии CUDA и результаты измерений. "
-                                  "Согласие действует один раз.");
-                    if (confirm(t("Разовая калибровка"), info,
-                                t(send ? "Измерить и отправить отчёт" : "Только локально"))) {
-                        calibrator.calibrate(state.server, id, send, output,
+                    if (preview) info += "\n" + t("Отчёт можно будет проверить до отправки.");
+                    if (confirm(t("Разовая калибровка"), info, t("Начать калибровку"))) {
+                        calibrator.calibrate(state.server, id, preview, output,
                                              get(settings, "cuda-backend", "auto"));
                         calibrationLabel = label;
                     }
@@ -358,22 +524,30 @@ void App::calibration() {
     }
     scene.text(left + 2, y + 5, span - 5, reason, ready || running ? p.muted : p.warning, 13, true);
     y += 28;
-    if (ready) {
-        scene.box(left + 2, y + 4, 18, 18, sendReport ? p.accent : p.muted, 4);
-        if (sendReport)
+    if (ready && !serverHelp.reportPreview) {
+        for (auto& line :
+             wrapText(t("Для предпросмотра отчёта нужен сервер с поддержкой --print-report."),
+                      span - 8, 13, false)) {
+            if (visible(20)) scene.text(left + 2, y + 4, span - 6, line, p.muted, 13);
+            y += 20;
+        }
+    } else if (ready) {
+        scene.box(left + 2, y + 4, 18, 18, prepareReport ? p.accent : p.muted, 4);
+        if (prepareReport)
             scene.icon(left + 4, y + 6, CUI_ICON_CHECK, p.onAccent, 14);
         else
             scene.box(left + 4, y + 6, 14, 14, p.back, 3);
-        scene.text(left + 30, y + 4, span - 34, t("Отправить отчёт разработчику после измерения"),
+        scene.text(left + 30, y + 4, span - 34, t("Подготовить отчёт для просмотра без отправки"),
                    p.text, 13);
-        hit(left, y, span, 26, [this] { sendReport = !sendReport; }, "measure-send");
+        hit(left, y, span, 26, [this] { prepareReport = !prepareReport; }, "measure-preview");
         y += 29;
     }
     if (calibrator.calibrating && !running) {
         auto code    = calibrator.exitStatus;
-        auto message = t(!code        ? "Калибровка остановлена"
-                         : *code == 0 ? "Профиль сохранён"
-                         : *code == 3 ? "Профиль сохранён, но отправить отчёт не удалось"
+        auto message = t(!code                        ? "Калибровка остановлена"
+                         : calibrator.report.accepted ? "Отчёт принят"
+                         : *code == 0                 ? "Профиль сохранён"
+                         : *code == 3 ? "Профиль сохранён, но подготовить отчёт не удалось"
                                       : "Не удалось выполнить калибровку");
         scene.text(left + 2, y + 4, span - 4,
                    fit(calibrationLabel + "   ·   " + message, span - 6, 13, true),

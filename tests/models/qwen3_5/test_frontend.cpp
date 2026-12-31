@@ -2204,11 +2204,12 @@ int test_direct_graft_context_cache() {
         graft.name            = std::move(name);
         graft.kind            = GraftKind::DirectKV;
         graft.n_slots         = static_cast<std::uint32_t>(ids.size());
+        graft.payload_sha256 = std::string(64, graft.name == "first" ? 'a' : 'b');
         graft.placeholder_ids = std::move(ids);
         return graft;
     };
     const auto first  = make_graft("first", {101, 102, 103, 104, 105, 106});
-    const auto second = make_graft("second", {201, 202, 203, 204, 205, 206});
+    const auto second = make_graft("second", first.placeholder_ids);
     const std::size_t n = first.n_slots;
     ninfer::models::qwen3_5::FrontendOptions options;
     options.max_context = std::numeric_limits<std::uint32_t>::max();
@@ -2242,9 +2243,9 @@ int test_direct_graft_context_cache() {
                           std::equal(plain.token_ids.begin(), plain.token_ids.end(),
                                      grafted.token_ids.begin() + n),
                       "direct graft prompt is not its placeholder ids followed by the plain prompt");
-    failures += check(!std::equal(grafted.token_ids.begin(), grafted.token_ids.begin() + n,
-                                  other.token_ids.begin()),
-                      "two direct grafts share placeholder ids");
+    failures += check(grafted.token_ids == other.token_ids && grafted.lora_key != other.lora_key &&
+                          grafted.lora_key != plain.lora_key,
+                      "matching placeholders hid a different injected state");
     failures += check(grafted.identity.rewrite_checkpoint && plain.identity.rewrite_checkpoint &&
                           grafted.identity.rewrite_checkpoint->frontier ==
                               plain.identity.rewrite_checkpoint->frontier + n,
@@ -2684,7 +2685,7 @@ int test_engine_automatic_long_anchor_opportunities() {
     FrontendOptions options;
     options.vision_enabled         = false;
     options.max_context            = std::numeric_limits<std::uint32_t>::max();
-    options.automatic_long_anchors = 2;
+    options.message_anchor_limit = 2;
     const Frontend frontend        = make_frontend(resources(), options);
 
     const auto user_message = [](std::string_view text) {
@@ -2774,7 +2775,7 @@ int test_engine_automatic_long_anchor_opportunities() {
     }
 
     FrontendOptions disabled        = options;
-    disabled.automatic_long_anchors = 0;
+    disabled.message_anchor_limit = 0;
     const Frontend plain_frontend   = make_frontend(resources(), disabled);
     const auto plain_prepared       = plain_frontend.prepare(
         input({"first message body", "second message body", "third message body"}));
@@ -2886,7 +2887,7 @@ int test_engine_automatic_long_anchor_spacing() {
         FrontendOptions options;
         options.vision_enabled                 = false;
         options.max_context                    = std::numeric_limits<std::uint32_t>::max();
-        options.automatic_long_anchors         = 16;
+        options.message_anchor_limit         = 16;
         options.long_anchor_min_spacing_tokens = spacing;
         return make_frontend(resources(), options);
     };

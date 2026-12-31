@@ -8,6 +8,7 @@
 #include "models/qwen3_5/program/storage/state_store.h"
 #include "models/qwen3_5/state/state_image.h"
 #include "ninfer/types_fwd.h"
+#include "runtime/prefix_cache/branch_history.h"
 #include "runtime/prefix_cache/prefix_index.h"
 #include "runtime/prefix_cache/tap_planner.h"
 
@@ -15,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <deque>
 #include <filesystem>
 #include <memory>
@@ -37,6 +39,14 @@ namespace ninfer::models::qwen3_5::detail {
 //   the StateImage and restoring it copies the slabs into a caller-reserved Device slot.
 // - Host writes run on the transfer stream after every rank's queued work. Host restores run
 //   on a dedicated restore stream so they overlap write-through traffic and compute.
+
+// A snapshot inside the first block hangs from the root, whose key carries no block extra, so the
+// adapter key cannot tell its prompts apart: only prompts without adapter scales keep or resume
+// from one.
+inline bool root_snapshot_allowed(const std::array<std::uint64_t, 2>& lora_key,
+                           std::uint32_t anchor_blocks) noexcept {
+    return anchor_blocks != 0 || lora_key == std::array<std::uint64_t, 2>{};
+}
 
 struct HybridBlockPages {
     LogicalKVPageHandle text;
@@ -101,6 +111,8 @@ public:
                       StartupPhaseScope* pin_progress = nullptr);
     ~HybridPrefixCache() override;
 
+    std::function<void(runtime::prefix_cache::SnapshotRef)> on_remove;
+
     HybridPrefixCache(const HybridPrefixCache&)            = delete;
     HybridPrefixCache& operator=(const HybridPrefixCache&) = delete;
 
@@ -114,6 +126,8 @@ public:
         return taps_;
     }
 
+    runtime::prefix_cache::BranchHistory branches;
+
     [[nodiscard]] HybridCacheCounters& counters() noexcept { return counters_; }
 
     [[nodiscard]] const HybridCacheCounters& counters() const noexcept { return counters_; }
@@ -121,6 +135,7 @@ public:
     [[nodiscard]] bool host_tier() const noexcept { return !host_chunks_.empty(); }
 
     [[nodiscard]] const HybridHostLayout& host_layout() const noexcept { return host_layout_; }
+    [[nodiscard]] std::byte* slab(std::uint32_t id) const noexcept;
 
     // Replaces the admission/eviction machine model (the Engine's calibrated context costs).
     void set_cost(const runtime::prefix_cache::CacheCostModel& cost);
@@ -319,7 +334,6 @@ private:
                 std::uint32_t backend_columns);
     void release(const HybridBlockPages& pages) noexcept;
     void adopt_destination(const HybridBlockPages& pages, std::uint32_t columns);
-    [[nodiscard]] std::byte* slab(std::uint32_t id) const noexcept;
     void add_copies(PageCopies& copies, const HybridBlockPages& pages, std::uint32_t slab_id);
     void enqueue_to_host(const PageCopies& copies, cudaStream_t stream) const;
     void enqueue_from_host(const PageCopies& copies, cudaStream_t stream) const;

@@ -49,10 +49,20 @@ def main():
     parser.add_argument("sources", type=Path, nargs="?")
     sources = parser.parse_args().sources
     labels = json.loads((HERE.parent / "labels.json").read_text(encoding="utf-8"))
+    names = json.loads((HERE.parent / "option_names.json").read_text(encoding="utf-8"))
+    values = json.loads((HERE.parent / "option_values.json").read_text(encoding="utf-8"))
+    rows = [*names.values(), *(row for group in values.values() for row in group.values())]
     for style, (column, digest) in SOURCES.items():
-        # The short calendar date in these locales can include year, month and day.
-        text = "中文日本語年月日" + "".join(row[column] for row in labels.values())
+        # A POSIX time can include unit names. Both faces are in the fallback
+        # chain even when the interface language differs from LC_TIME.
+        units = "时分秒" if style == "SC" else "時分秒"
+        text = "中文日本語年月日" + units + "".join(row[column] for row in labels.values())
+        text += "".join(row[column + 1] for row in rows if isinstance(row, list))
         points = {ord(c) for c in text if ord(c) >= 0x3000}
+        # Profile names and paths can use more characters than the UI labels.
+        # Include the common Han and kana repertoires of GB 2312 and JIS X 0208.
+        encoding = "gb2312" if style == "SC" else "shift_jis"
+        points.update(cp for cp in range(0x3000, 0xA000) if chr(cp).encode(encoding, "ignore"))
         dest = HERE / f"UI-{style}.ttf"
         if sources:
             generate(sources / f"NotoSans{style}.ttf", dest, style, digest, points)

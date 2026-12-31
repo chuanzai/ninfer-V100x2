@@ -20,11 +20,11 @@ The original qualification used one RTX 5090 (`sm_120a`), Qwen3.5 dense and MoE 
 BF16, INT8-G64, FP8-E4M3FN-row256, NVFP4-G16 and K8V4 caches, with no draft, MTP, DFlash or DFlash2.
 
 The mode also runs over pipeline stages and tensor parallelism (`--devices` with more than one
-entry), where `ninfer-serve` selects it only when `--use-alt-prefix-caching` is named. Its state
+entry), where `ninfer-serve` also selects it by default. Its state
 images are sharded over the ranks like the live state, and its copies run on every rank's stream.
-The checkpoint catalog's own policies are rejected with it (`--auto-long-anchors`,
+The checkpoint catalog's own policies are rejected with it (
 `--auto-prefix-grid`, `--context-cache-policy`, `--release-diverged-checkpoints`,
-`--thorough-admission-search`, `--recency-eviction`, `--value-aware-demote`, the disk tier). Host
+`--thorough-admission-search`, `--recency-eviction`, `--value-aware-demote`). Host
 restores and snapshot copies take the rank-stream form of the KV and StateImage copy routines, and a
 Vision prefill uses the concurrent overlay window when one is configured. The measurements below are the original
 author's on an RTX 5090.
@@ -35,12 +35,18 @@ Coexistence rules:
   `--use-original-prefix-caching` is given or an option only the catalog serves selects the
   catalog: its capacities (`--device-state-slots`, `--host-state-slots`, `--host-kv-mib`,
   `--max-private-continuations`, `--max-shared-prefixes`, `--max-long-anchors-per-continuation`),
-  anchors and policies, the disk tier, slot files, several `--devices`, `--no-prefix-reuse` or a
-  `--graft`. With `--use-alt-prefix-caching` named, several `--devices` keep Hybrid and the other
-  options are rejected instead; Hybrid-only
-  options are rejected with the catalog. `--host-cache-mib` applies to both modes (in Hybrid mode
+  anchors and policies. Explicit saves serialize the retained path and its surviving taps.
+  Import pins the existing path. With a Host tier it backs Device-only ancestors and
+  attaches missing Host slabs. Without that tier it reserves Device slots and transfers
+  missing blocks and state images to the GPU, one at a time.
+  It restores hit counts and branch and periodic markers for new checkpoints. An explicit `--use-alt-prefix-caching`
+  rejects catalog options. The catalog rejects Hybrid-only options. `--host-cache-mib` applies to both modes (in Hybrid mode
   it sizes the Host slab pool). Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2,
   Mistral 5 Nano, Muse Glimmer and Qwen3.8-Flash-Next run context caches of their own, and their Engine reports the Legacy mode.
+- A direct graft reserves a state image and a prefix slot outside the snapshot budget.
+  Its payload digest contributes to the adapter key. On a miss, the request forks the pinned
+  prefix and runs only the suffix. A deeper snapshot of that graft can resume the same request.
+  Cache clear reinstalls the pinned roots. A token graft follows the ordinary prefill path.
 - Hybrid mode reuses the active-execution machinery unchanged: `LogicalKVPageStore`,
   `KVAddressSpaceStore`, execution rows, the active `StateStore` images, prefill/decode/speculative
   paths. It replaces only admission-source selection, retention, capture and pressure. Tree nodes
@@ -252,7 +258,7 @@ Ownership against AGENTS.md boundaries:
 3. Every node on an active sequence's mapped path has `active_refs > 0` and a device-resident
    copy until the sequence releases it.
 4. A snapshot exists only while it is valid (§5.3). Match returns only valid snapshots, and only
-   with `F ≤ n − 1`.
+   with `F < n` unless the snapshot holds the final hidden state for the full prompt (`F = n`).
 5. Exact identity: a match implies exact equality of tokens and extra keys for every block and
    tail token. Hashes never decide equality.
 6. A Filling destination is never mapped into a block table, and its readers wait on its event.

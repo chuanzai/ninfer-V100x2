@@ -31,7 +31,7 @@
 #include "ninfer/observability/resources.h"
 #include "models/qwen4_exp/expert_cache.h"
 #include "models/qwen4_exp/hybrid_experts.h"
-#include "models/qwen4_exp/kv_pages.h"
+#include "models/kv_pages.h"
 #include "models/qwen4_exp/model.h"
 #include "models/qwen4_exp/ngram_component.h"
 #include "models/qwen4_exp/ngram_hash.h"
@@ -529,7 +529,7 @@ public:
                                          std::uint32_t grant_tokens) const;
     // Restore the image. Return the bytes copied, excluding pages already resident.
     std::uint64_t load_image(std::uint32_t sequence, const SequenceImage& image,
-                    std::span<std::byte* const> pages, std::size_t page_bytes);
+                    std::span<std::byte* const> pages, std::size_t page_bytes, std::size_t first_page = 0);
     // Vision: encodes the media of the prompt the sequence prefills next from its position (a
     // prefix of the prompt it holds, or none), whose image and video tokens then take the items'
     // merged embeddings in place of the token embedding; items wholly inside that prefix are not

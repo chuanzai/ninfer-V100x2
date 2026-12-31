@@ -20,13 +20,15 @@ string joinLines(const Strings& lines) {
 } // namespace
 
 void App::copyText(const string& text) {
-    require(!text.empty() && SDL_SetClipboardText(text.c_str()), SDL_GetError());
+    require(!text.empty() && SDL_SetClipboardText(text.c_str()),
+            t("Не удалось скопировать. Проверьте доступ к буферу обмена."));
     toast(t("Скопировано"));
 }
 
 void App::diagnosticsTab(Tab which) {
     if (page != 4) nav(4);
-    sendReport = false;
+    prepareReport = false;
+    reportLines.clear();
     tab        = which;
     scroll = destination = 0;
     focus                = -1;
@@ -40,6 +42,9 @@ const Args& App::draftSettings() { return draftLaunch().values; }
 
 const Profile& App::draftLaunch() {
     auto now    = SDL_GetTicks();
+    if (nextPreview && (now < nextPreview || !state.draft.values.contains("config")) &&
+        state.draft == previewSource)
+        return preview.effective;
     auto source = state.draft.saved();
     for (auto key : {"admin-token", "api-key"})
         if (!get(state.draft.values, key).empty()) source.values[key] = "set";
@@ -65,10 +70,69 @@ const Profile& App::draftLaunch() {
     return preview.effective;
 }
 
+const ModelInfo& App::modelInfo() { return server.models.current(draftLaunch()); }
+
+void App::useVersion(string value) {
+    estimate.reset();
+    version    = std::move(value);
+    serverHelp = version.empty() ? ServerHelp{} : ServerHelp::read(state.server, catalog);
+    serverHelp.apply(catalog);
+    nextPreview = 0;
+    if (!referenceKey.empty()) {
+        if (catalog.options.contains(referenceKey))
+            layoutReference();
+        else
+            openSheet(Sheet::None);
+    }
+    if (!editKey.empty() && (!catalog.options.contains(editKey) || !serverHelp.listed(editKey))) {
+        modal.clear();
+        editKey.clear();
+        field.reset();
+        SDL_StopTextInput(window);
+    } else if (!editKey.empty()) {
+        // Keep the text being edited. Rebuild the shortcuts for the active package.
+        choices = editorChoices(catalog.options.at(editKey));
+    }
+    if (!menuItems.empty()) chooseMenu(-1);
+}
+
+std::vector<ModelIssue> App::launchIssues() {
+    const auto& profile = draftLaunch();
+    auto issues         = modelInfo().issues(profile);
+    for (const auto& key : serverHelp.unlisted(profile.values)) {
+        const auto* reason = serverHelp.listed(key) ? "Режима нет в справке сервера"
+                             : !serverHelp.changedSyntax(key).empty()
+                                 ? "Изменился формат параметра"
+                                 : "Проверьте поддержку параметра в этой версии сервера.";
+        issues.push_back({key, reason, 0, true, true});
+    }
+    return issues;
+}
+
+string App::helpNote(const ServerHelp& help, const Args& values) const {
+    // Include option names only. A setting can contain a key, a path or a token.
+    auto keys = help.unlisted(values);
+    if (keys.empty()) return {};
+    string result =
+        "\n\n" +
+        t("Эти настройки отличаются от справки сервера. Запуск может завершиться ошибкой.") + "\n";
+    for (size_t i = 0; i < keys.size() && i < 3; ++i) result += (i ? "   --" : "--") + keys[i];
+    if (keys.size() > 3) result += "   +" + number(keys.size() - 3);
+    return result;
+}
+
 void App::checkRestart() const {
+    require(!server.launching() && !server.cancelling(), t("Дождитесь готовности сервера."));
     if (server.launch.values.contains("config"))
         require(server.launch.resolve(catalog).effective.absolute(catalog) == server.effective,
                 t("Файлы настроек изменились. Проверьте параметры и перезапустите сервер."));
+}
+
+App::Estimate::Stamp App::Estimate::stamp(const fs::path& file) {
+    std::error_code ec;
+    auto size = fs::file_size(file, ec);
+    if (ec) return {};
+    return {size, fs::last_write_time(file, ec)};
 }
 
 void App::refreshViews(uint64_t now) {
@@ -76,6 +140,24 @@ void App::refreshViews(uint64_t now) {
     if (now >= nextPreview && state.draft.values.contains("config")) {
         draftSettings();
         dirty = true;
+    }
+    if (nextPreview && server.models.poll(preview.effective, now)) dirty = true;
+    // A replacement can keep the path and the entire draft unchanged. Check
+    // file metadata off the UI thread, including while the process runs.
+    if (changedInputs.valid() && changedInputs.wait_for(0ms) == std::future_status::ready) {
+        auto stale = changedInputs.get();
+        if (estimate && !stale.empty() && stale == estimate->files) {
+            estimate.reset();
+            dirty = true;
+        }
+    }
+    if (estimate && !changedInputs.valid() && now >= nextInputCheck) {
+        nextInputCheck = now + 3000;
+        changedInputs  = std::async(std::launch::async, [files = estimate->files] {
+            for (const auto& [file, original] : files)
+                if (Estimate::stamp(file) != original) return files;
+            return Estimate::Files{};
+        });
     }
     if (page != 4) return;
     if ((tab == Tab::Routes || tab == Tab::Clients) && now >= nextInterfaces) dirty = true;
@@ -101,24 +183,17 @@ void App::refreshViews(uint64_t now) {
     }
 }
 
-void App::selectInterface(float anchor, size_t offset) {
-    size_t count  = std::max(3, int((h - 56) / 36) - 1);
-    auto snapshot = interfaces;
-    auto limit    = std::min(snapshot.size(), offset + count);
-    Strings labels;
-    for (auto i = offset; i < limit; ++i) {
-        auto& addr = snapshot.at(i);
+void App::selectInterface(float anchor) {
+    Strings labels, hosts;
+    int current = -1;
+    for (const auto& addr : interfaces) {
+        if (addr.host == interfaceHost) current = int(labels.size());
         labels.push_back(fit(addr.name, 115, 14) + "   ·   " + addr.host);
+        hosts.push_back(addr.host);
     }
-    if (snapshot.size() > count) labels.push_back(t("Ещё интерфейсы…"));
-    menu(right - 535, anchor, 535, labels, [this, snapshot, offset, limit, anchor](int i) {
-        auto n = offset + size_t(i);
-        if (n == limit) {
-            selectInterface(anchor, limit < interfaces.size() ? limit : 0);
-            return;
-        }
-        interfaceHost = snapshot.at(n).host;
-    });
+    menu(
+        right - 535, anchor, 535, std::move(labels),
+        [this, hosts = std::move(hosts)](int i) { interfaceHost = hosts.at(i); }, {}, current);
 }
 
 void App::diagnostic() {
@@ -186,19 +261,23 @@ void App::diagnostic() {
                        true);
         }
         if (!wrap) y += 43;
+        const bool listening =
+            server.active() && !server.cancelling() &&
+            server.sample.phase != Sample::Phase::Starting &&
+            !(server.sample.error && server.sample.error->code == TransferError::Listener);
         string source = server.active()
                             ? t("Текущий запуск") + "   ·   " + profileTitle(server.name)
                             : t("Предпросмотр");
         string info =
             bind.empty()
                 ? t("Неверный адрес")
-                : source + (server.active() ? "      " + t("Слушает") + "   " : "   ·   ") + bind;
+                : source + (listening ? "      " + t("Слушает") + "   " : "   ·   ") + bind;
         if (!get(a, "api-key").empty()) info += "     ·     " + t("Нужен ключ API");
         float room = wrap ? span - width - 32 : span - 23;
         scene.box(left + 3, y + 15, 8, 8,
-                  bind.empty()      ? p.warning
-                  : server.active() ? p.green
-                                    : p.muted,
+                  bind.empty() ? p.warning
+                  : listening  ? p.green
+                               : p.muted,
                   4);
         scene.text(left + 20, y + 10, room, fit(info, room - 3, 13),
                    bind.empty() ? p.warning : p.muted, 13);
@@ -213,6 +292,7 @@ void App::diagnostic() {
     if (tab == Tab::Log) sessionLog(a);
     if (tab == Tab::Monitor) monitorView();
     if (tab == Tab::GPU) {
+        if (calibrator.report.available()) return reviewCalibration();
         calibration();
         if (!calibrator.log.empty()) {
             heading("Журнал");
@@ -222,6 +302,11 @@ void App::diagnostic() {
             }
         }
     }
+}
+
+string App::tokenRate(double value) const {
+    if (value < 0) return "—";
+    return number(uint64_t(std::round(value))) + " " + t("ток/с");
 }
 
 void App::addressList(const Args& a) {
@@ -238,19 +323,13 @@ void App::addressList(const Args& a) {
         const auto searchWidth = span - 504;
         scene.box(left, y, searchWidth, 35, p.well, 7);
         scene.icon(left + 11, y + 9, CUI_ICON_SEARCH, p.muted, 16);
-        auto placeholder = t("Метод, путь или название API");
+        const char* placeholder = "Метод, путь или название API";
         scene.text(left + 37, y + 9, searchWidth - 70,
-                   fit(query.empty() ? placeholder : query, searchWidth - 72, 13),
+                   fit(query.empty() ? t(placeholder) : query, searchWidth - 72, 13),
                    query.empty() ? p.muted : p.text, 13);
         hit(
             left, y, searchWidth - (query.empty() ? 0 : 32), 35,
-            [this, placeholder] {
-                prompt(placeholder, query, t("Найти"), [this] {
-                    query  = input;
-                    scroll = destination = 0;
-                });
-            },
-            "route-search");
+            [this, placeholder] { search(placeholder); }, "route-search");
         if (!query.empty()) {
             scene.icon(left + searchWidth - 23, y + 11, CUI_ICON_X, p.muted, 14);
             hit(
@@ -320,8 +399,9 @@ void App::addressList(const Args& a) {
                            : method == "POST" ? p.link
                                               : p.warning,
                            12, true);
-            float col   = std::min(295.f, span * .295f);
             float start = method.empty() ? 44 : 79;
+            float col   = std::min(295.f, span * .295f);
+            if (method.empty()) col = std::max(col, start + textWidth(name, 14, true) + 10);
             auto issue  = unconfirmed && valid;
             scene.text(left + start, y + (issue ? 8 : 17), col - start - 5,
                        fit(name, col - start - 7, 14, true), valid ? p.text : p.muted, 14, true);
@@ -359,8 +439,8 @@ void App::addressList(const Args& a) {
                         auto title = url.find("{slot}") != string::npos       ? "ID слота"
                                      : url.find("{response}") != string::npos ? "ID ответа"
                                                                               : "ID модели";
-                        prompt(t(title), "", t("Копировать URL"), [this, url] {
-                            auto text = routeUrl(url, input);
+                        prompt(title, "", "Копировать URL", [this, url] {
+                            auto text = routeUrl(url, field.text());
                             require(!text.empty(), t("Введите корректный ID"));
                             copyText(text);
                         });
@@ -373,8 +453,8 @@ void App::addressList(const Args& a) {
     };
     if (clients) {
         heading("Базовый URL клиента");
-        row("", "OpenAI   ·   Chat & Responses", "/v1", "", false, "openai-base");
-        row("", "Anthropic   ·   Messages", "", "", false, "anthropic-base");
+        row("", "OpenAI   ·   " + t("Чат и ответы"), "/v1", "", false, "openai-base");
+        row("", "Anthropic   ·   " + t("Сообщения"), "", "", false, "anthropic-base");
         y += 9;
         if (visible(40))
             glyphButton(
@@ -397,11 +477,14 @@ void App::addressList(const Args& a) {
         auto name = t(route.title);
         if (!clients) {
             if (!routeGroup.empty() && route.group != routeGroup) continue;
-            if (!query.empty() && !SDL_strcasestr((route.method + " " + route.pattern + " " + name +
-                                                   " " + t(route.group))
-                                                      .c_str(),
-                                                  query.c_str()))
-                continue;
+            if (!query.empty()) {
+                auto search =
+                    route.method + " " + route.pattern + " " + name + " " + t(route.group);
+                if (language != languageIndex("en"))
+                    search += " " + translate(catalog, languageIndex("en"), route.title) + " " +
+                              translate(catalog, languageIndex("en"), route.group);
+                if (!SDL_strcasestr(search.c_str(), query.c_str())) continue;
+            }
         }
         auto reason = routeBlock(a, route.condition);
         bool listed = server.active() && route.advertised(sample.advertised);
@@ -415,7 +498,139 @@ void App::addressList(const Args& a) {
     if (!clients && y == top - scroll) heading("Ничего не найдено");
 }
 
+string App::planStatus() const {
+    return t(planner.cancelling()  ? "Отмена операции…"
+             : planner.launching() ? "Запуск процесса…"
+             : planner.active()    ? "Идёт расчёт памяти"
+             : !planner.exitStatus ? "Расчёт остановлен"
+             : *planner.exitStatus ? "Не удалось рассчитать память"
+                                   : "Расчёт завершён");
+}
+
+string App::planSize(string value) const {
+    static const Args units = {{"B", "Б"},     {"KiB", "КиБ"}, {"MiB", "МиБ"}, {"GiB", "ГиБ"},
+                               {"TiB", "ТиБ"}, {"PiB", "ПиБ"}, {"EiB", "ЭиБ"}};
+    if (value.empty()) return string("—");
+    const auto space = value.find(' ');
+    auto magnitude   = value.substr(0, space);
+    if (auto pos = magnitude.find('.'); pos != string::npos)
+        magnitude.replace(pos, 1, formats.decimal);
+    return magnitude + " " + t(units.at(value.substr(space + 1)));
+}
+
+void App::memoryReport() {
+    const auto span    = right - left;
+    const bool running = planner.active();
+    const bool failed  = planner.exitStatus.value_or(0) != 0;
+    const auto color   = running              ? p.link
+                         : failed             ? p.warning
+                         : planner.exitStatus ? p.green
+                                              : p.muted;
+    const auto icon    = running              ? CUI_ICON_CLOCK
+                         : failed             ? CUI_ICON_TRIANGLE_ALERT
+                         : planner.exitStatus ? CUI_ICON_CIRCLE_CHECK
+                                              : CUI_ICON_X;
+    if (visible(70)) {
+        const auto copy  = t("Копировать отчёт");
+        const auto width = textWidth(copy, 13, true) + 52;
+        const auto room  = span - width - 95;
+        scene.box(left, y, span, 70, p.panel, 9);
+        scene.icon(left + 16, y + 24, icon, color, 21);
+        auto status = planStatus();
+        if (failed)
+            status += "   ·   " + t("Код выхода") + " " + std::to_string(*planner.exitStatus);
+        scene.text(left + 51, y + 14, room, fit(status, room, 15, true), color, 15, true);
+        auto detail = profileTitle(planner.name) + "   ·   " + planModel;
+        if (const auto stamp = regionalTimestamp(planStarted); !stamp.empty())
+            detail = stamp + "   ·   " + detail;
+        scene.text(left + 51, y + 38, room, fit(detail, room, 13), p.muted, 13);
+        if (!planner.log.empty()) {
+            glyphButton(right - width - 14, y + 18, width, CUI_ICON_COPY, copy,
+                        [this] { copyText(planner.log); });
+            targets.back().id = "copy-plan";
+        }
+    }
+    y += 78;
+    auto cell = [&](float offset, float width, const string& title, string value) {
+        scene.text(left + offset, y + 12, width, title, p.muted, 12);
+        scene.text(left + offset, y + 32, width, std::move(value), p.text, 15, true);
+    };
+    const auto& summary = planSummary;
+    if (!summary.vram.empty()) {
+        if (visible(64)) {
+            const auto part = (span - 32) / 3;
+            scene.box(left, y, span, 64, p.panel, 8);
+            cell(16, part, t("Буферы в VRAM"), "≈ " + planSize(summary.vram));
+            cell(16 + part, part, t("KV-кэш"), planSize(summary.kv));
+            cell(16 + 2 * part, part, t("Токены в KV-кэше"),
+                 summary.tokens ? number(summary.tokens) : "—");
+        }
+        y += 70;
+    }
+    if (summary.tokens || !summary.pinned.empty()) {
+        if (visible(64)) {
+            const auto part = (span - 32) / 3;
+            scene.box(left, y, span, 64, p.panel, 8);
+            if (summary.vram.empty())
+                cell(16, part, t("Токены в KV-кэше"),
+                     summary.tokens ? number(summary.tokens) : "—");
+            else
+                cell(16, part, "GPU",
+                     summary.devices.empty() ? "—" : number(summary.devices.size()));
+            cell(16 + part, part, t("Свободно"), planSize(summary.available));
+            cell(16 + 2 * part, part, t("Веса в ОЗУ"), planSize(summary.pinned));
+        }
+        y += 70;
+    }
+    for (const auto& device : summary.devices) {
+        if (visible(64)) {
+            const float part = (span - 122) / 4;
+            scene.box(left, y, span, 64, p.panel, 8);
+            scene.text(left + 16, y + 23, 82, "GPU " + device.number, p.link, 14, true);
+            cell(106, part, t("Веса"), planSize(device.weights));
+            cell(106 + part, part, t("Состояние"), planSize(device.state));
+            cell(106 + 2 * part, part, t("Рабочая память"), planSize(device.workspace));
+            cell(106 + 3 * part, part, t("Кэш экспертов"), planSize(device.cache));
+        }
+        y += 70;
+    }
+    if (!running && quietPlan && planner.exitStatus) {
+        const auto tip =
+            t("Чтобы увидеть объёмы памяти, задайте --log-level info и повторите расчёт.");
+        for (auto& line : wrapText(tip, span - 16, 13, false)) {
+            if (visible(24)) scene.text(left + 4, y + 3, span - 12, line, p.muted, 13);
+            y += 24;
+        }
+    }
+    if (!planner.log.empty()) {
+        if (visible(36)) {
+            const auto label = t(failed ? "Подробности ошибки" : "Вывод сервера");
+            glyphButton(
+                left - 4, y, textWidth(label, 13, true) + 52,
+                showPlanLog ? CUI_ICON_CHEVRON_DOWN : CUI_ICON_CHEVRON_RIGHT, label,
+                [this] { showPlanLog = !showPlanLog; }, false, true);
+            targets.back().id = "plan-details";
+        }
+        y += 42;
+        if (showPlanLog) {
+            // Keep the report readable in a narrow window and copy the original lines.
+            auto lines         = split(planner.log, '\n');
+            const size_t first = running && lines.size() > 8 ? lines.size() - 8 : 0;
+            for (size_t i = first; i < lines.size(); ++i) {
+                lines[i] = MemoryPlanSummary::plainLine(std::move(lines[i]));
+                for (auto& row : wrapText(lines[i], span - 32, 13, false)) {
+                    if (visible(21))
+                        scene.text(left + 16, y, span - 32, std::move(row), p.text, 13);
+                    y += 21;
+                }
+            }
+        }
+    }
+    y += 18;
+}
+
 void App::sessionLog(const Args& a) {
+    if (!server.active() && !planner.name.empty()) memoryReport();
     auto span    = right - left;
     auto section = [&](string title, string value, int limit) {
         if (visible(38) && !value.empty())
@@ -518,7 +733,12 @@ void App::monitorView() {
         auto address = listener(server.network);
         auto stats   = listener(server.network, true);
         if (address != stats) address += "   ·   " + stats;
-        step("Процесс сервера", "PID " + std::to_string(server.pid()), true, false);
+        auto pid = server.pid();
+        step("Процесс сервера",
+             pid                   ? "PID " + std::to_string(pid)
+             : server.cancelling() ? "—"
+                                   : t("Запуск процесса…"),
+             pid != 0, false);
         step("Адрес сервера", address, bound, failed && !bound);
         bool noLoad = s.phase == Sample::Phase::NoLoad;
         step("Готовность",
@@ -591,15 +811,13 @@ void App::monitorView() {
         if (visible(129)) {
             const auto& history = server.rates;
             double peak = history.empty() ? -1 : *std::max_element(history.begin(), history.end());
-            auto rate   = [&](double value) -> string {
-                if (value < 0) return "—";
-                return number(uint64_t(std::round(value))) + " tok/s";
-            };
+            const auto speed = tokenRate(s.rate);
+            const auto size  = std::min(24.f, std::floor(24.f * 208 / textWidth(speed, 24, true)));
             scene.box(left, y, span, 129, p.panel, 9);
             scene.icon(left + 18, y + 16, CUI_ICON_CHART_LINE, p.link, 18);
             scene.text(left + 46, y + 14, 192, t("Генерация"), p.text, 15, true);
-            scene.text(left + 18, y + 47, 212, rate(s.rate), p.text, 24, true);
-            scene.text(left + 18, y + 92, 212, t("Пик") + "   " + rate(peak), p.muted, 13);
+            scene.text(left + 18, y + 47, 212, speed, p.text, size, true);
+            scene.text(left + 18, y + 92, 212, t("Пик") + "   " + tokenRate(peak), p.muted, 13);
             const auto x = left + 239, width = right - x - 18;
             scene.text(x, y + 16, width, t("Последние 30 замеров"), p.muted, 13);
             const float stride = width / Server::historyLimit;
@@ -613,8 +831,8 @@ void App::monitorView() {
                 bool over    = hover(at, y + 40, stride, 70);
                 scene.box(at, y + 109 - height, stride - 3, height, over ? p.green : p.accent, 3);
                 if (over)
-                    scene.endText(x + width * .6f, right - 18, y + 16, rate(reading), p.text, 13,
-                                  true);
+                    scene.endText(x + width * .6f, right - 18, y + 16, tokenRate(reading), p.text,
+                                  13, true);
             }
         }
         y += 141;
@@ -627,8 +845,8 @@ void App::monitorView() {
         for (auto& device : hardware.devices)
             if (device.number() == id) title = device.label();
         pair(CUI_ICON_CPU, title, t("Нагрузка"),
-             gpu.utilization < 0 ? "—" : number(uint64_t(gpu.utilization)) + " %", gpu.utilization,
-             100, "VRAM",
+             gpu.utilization < 0 ? "—" : formats.percent(uint64_t(gpu.utilization)),
+             gpu.utilization, 100, "VRAM",
              gpu.used < 0 || gpu.total <= 0
                  ? "—"
                  : amount(uint64_t(gpu.used)) + " / " + amount(uint64_t(gpu.total)),

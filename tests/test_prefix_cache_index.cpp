@@ -1,5 +1,7 @@
+#include "runtime/prefix_cache/branch_history.h"
 #include "runtime/prefix_cache/block_hash.h"
 #include "runtime/prefix_cache/prefix_index.h"
+#include "runtime/prefix_cache/branch_record.h"
 #include "runtime/prefix_cache/tap_planner.h"
 
 #include <algorithm>
@@ -105,7 +107,7 @@ SnapshotRef publish_tap(PrefixCacheIndex& index, NodeRef anchor) {
 // a block takes its tail from that block's tokens.
 SnapshotRef publish_at(PrefixCacheIndex& index, RecordingBackend& backend,
                        const std::vector<NodeRef>& path, const std::vector<TokenId>& tokens,
-                       std::uint32_t frontier, SnapshotKind kind) {
+                       std::uint32_t frontier, SnapshotKind kind, bool final_hidden = false) {
     const std::uint32_t full = frontier / kBlockTokens;
     const std::uint32_t tail = frontier % kBlockTokens;
     const auto slot          = index.acquire_device_slot();
@@ -116,7 +118,7 @@ SnapshotRef publish_at(PrefixCacheIndex& index, RecordingBackend& backend,
         full == 0 ? NodeRef{} : path[full - 1], frontier,
         std::span<const TokenId>(tokens.data() + static_cast<std::size_t>(full) * kBlockTokens,
                                  tail),
-        tail_id, *slot, kind);
+        tail_id, *slot, kind, {}, final_hidden);
     require(result.created, "snapshot not created");
     index.check_invariants();
     return result.snapshot;
@@ -459,6 +461,157 @@ void test_host_only_reattach() {
     index.release_path(again);
     index.check_invariants();
     require(index.evict_device_blocks(3) == 3, "reattached backed blocks are evictable again");
+    index.check_invariants();
+}
+
+void test_live_import() {
+    RecordingBackend backend;
+    PrefixCacheIndex index(small_config(13, 2), backend);
+    BranchRecord source;
+    source.tokens = make_tokens(193, 13);
+    source.extras = {7, 7, 7};
+    source.points = {{128, SnapshotKind::Boundary, 7, true, true}, {192, SnapshotKind::Endpoint}};
+    const auto backed = [](const auto&, const auto&) {};
+    std::vector<std::uint32_t> reads;
+    const auto load = [&](std::uint32_t, std::size_t offset) { reads.push_back(offset); };
+    for (const auto failure : {1U, 5U}) {
+        PrefixCacheIndex interrupted(small_config(13, 2), backend);
+        try {
+            (void)source.adopt(interrupted, 4, backed, [&](std::uint32_t, std::size_t offset) {
+                if (offset == failure) { throw std::runtime_error("short read"); }
+            });
+        } catch (const std::runtime_error&) {}
+        interrupted.check_invariants();
+        require(interrupted.live_snapshots().empty(), "an incomplete image survived a failed read");
+        reads.clear();
+        const auto retried = source.adopt(interrupted, 4, backed, load);
+        require(retried.state(interrupted).retained &&
+                    std::find(reads.begin(), reads.end(), failure) != reads.end(),
+                "retry used an incomplete page or state image");
+    }
+    reads.clear();
+    const auto one = source.adopt(index, 4, backed, load);
+    require(reads.size() == 11 && one.state(index).retained, "first session did not restore");
+    std::vector<std::uint32_t> slabs;
+    std::vector<BranchRecord::DevicePart> device;
+    const auto saved = BranchRecord::collect(index, one, slabs, 4, device);
+    require(device.empty(), "host export requested a device transfer");
+    require(saved.points.front().hits == 7 && saved.points.front().periodic &&
+                saved.points.front().branch_point, "session lost branch point protection");
+    require(saved.tokens == source.tokens && saved.extras == source.extras &&
+                saved.points.size() == 2 && slabs.size() == reads.size(),
+            "export lost the last token, a checkpoint or the execution identity");
+    reads.clear();
+    const auto same = saved.adopt(index, 4, backed, load);
+    require(same.endpoint() == one.endpoint() && reads.empty(),
+            "restoring a live endpoint must not copy its path");
+    index.pin_snapshot(one.endpoint());
+    auto sibling = source;
+    sibling.tokens[160] ^= 1;
+    bool refused = false;
+    try {
+        (void)sibling.adopt(index, 4, backed, load);
+    } catch (const RequestError& error) {
+        refused = error.kind() == RequestErrorKind::Overloaded;
+    }
+    require(refused && one.state(index).retained && reads.empty(),
+            "restore displaced an active reader or partially wrote a refused branch");
+    index.unpin_snapshot(one.endpoint());
+    const auto two = sibling.adopt(index, 4, backed, load);
+    require(!one.state(index).retained && two.state(index).retained &&
+                reads == std::vector<std::uint32_t>{2, 7, 8, 9, 10},
+            "live restore must read only the private suffix and the new state");
+    index.check_invariants();
+    reads.clear();
+    auto invalid = sibling;
+    invalid.points.back().frontier = 127;
+    bool rejected = false;
+    try {
+        (void)invalid.adopt(index, 4, backed, load);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected && two.state(index).retained && reads.empty(),
+            "invalid directory changed a live branch");
+    index.erase_snapshot(two.endpoint());
+    require(!two.state(index).retained, "erased endpoint still appears in a slot");
+    // A shared block can have only its active device owner left.
+    PrefixCacheIndex active(small_config(11, 2), backend);
+    const auto hashes = block_lookup_hashes(source.tokens, source.extras);
+    const auto root = active.insert_block({}, hashes[0], std::span(source.tokens).first(64),
+                                          source.extras[0], backend.allocate());
+    reads.clear();
+    refused = false;
+    try {
+        (void)source.adopt(active, 4, backed, load);
+    } catch (const RequestError& error) {
+        refused = error.kind() == RequestErrorKind::Overloaded;
+    }
+    require(refused && reads.empty(), "import accepted an unbacked ancestor");
+    const auto back = [&](const auto& path, const auto&) {
+        require(path.size() == 1 && path.front() == root.node &&
+                    active.begin_host_fill(root.node).has_value(), "cannot back shared root");
+        active.complete_host_fill(root.node);
+    };
+    const auto live = source.adopt(active, 4, back, load);
+    require(live.state(active).retained && reads.size() == 10 && reads.front() == 1,
+            "a live device prefix must not consume a second host slab");
+    active.unpin_node(root.node);
+    require(active.evict_device_blocks(1) == 1 && live.state(active).retained,
+            "device pressure dropped a restored branch");
+    active.check_invariants();
+    index.check_invariants();
+}
+
+void test_session_view() {
+    RecordingBackend backend;
+    PrefixCacheIndex index(small_config(0, 2), backend);
+    auto tokens     = make_tokens(192, 49);
+    const auto path = insert_sequence(index, backend, tokens);
+    const auto tap  = publish_at(index, backend, path, tokens, 64, SnapshotKind::Tap);
+    const auto end  = publish_at(index, backend, path, tokens, 191, SnapshotKind::Endpoint);
+    const std::array<SnapshotRef, 2> refs{tap, end};
+    Session session;
+    session.capture(index, end, refs, tokens);
+    const auto state = session.state(index);
+    std::vector<std::uint32_t> slabs;
+    std::vector<BranchRecord::DevicePart> parts;
+    index.restore_metadata(tap, 3, true, true);
+    const auto record = BranchRecord::collect(index, session, slabs, 4, parts);
+    require(record.points.front().hits == 3 && record.points.front().branch_point &&
+                record.points.front().periodic, "device import lost checkpoint demand");
+    const auto duplicate = record.adopt_path(index, 4,
+        [&](const auto& shared, const auto&, const auto&, const auto& retained,
+            auto missing, auto tails) {
+            require(shared.size() == 2 && retained.size() == 2 && !missing && !tails &&
+                        !index.acquire_device_slot(),
+                    "a device-only import must protect every matched checkpoint");
+            return slabs.size();
+        });
+    require(duplicate.endpoint() == end, "duplicate device import lost its endpoint");
+    require(record.tokens == tokens && parts.size() == 5 && slabs.size() == 11 &&
+                parts[2].image == tap && parts[2].offset == 2 &&
+                parts[3].image == end && parts[3].offset == 6 &&
+                parts[4].block == index.snapshot(end).tail_device && parts[4].offset == 10,
+            "device-only export lost a page, image or private tail");
+    require(state.retained && state.prompt_tokens == 192 && state.cached_tokens == 192 &&
+                state.session_digest == runtime::session_digest(tokens),
+            "a completed session includes the last sampled token");
+    const auto ids = std::span<const TokenId>(tokens);
+    require(state.checkpoints.size() == 2 && state.checkpoints[0].frontier == 64 &&
+                state.checkpoints[0].session_digest == runtime::session_digest(ids.first(64)) &&
+                state.checkpoints[1].frontier == 191 &&
+                state.checkpoints[1].session_digest == runtime::session_digest(ids.first(191)),
+            "each checkpoint reports only executed tokens");
+    index.pin_snapshot(end);
+    const auto other = publish_at(index, backend, path, tokens, 128, SnapshotKind::Tap);
+    index.unpin_snapshot(end);
+    require(!index.valid(tap) && session.state(index).checkpoints.size() == 1,
+            "a slot reader must not keep an old tap alive");
+    index.pin_snapshot(other);
+    (void)publish_at(index, backend, path, tokens, 192, SnapshotKind::Endpoint);
+    index.unpin_snapshot(other);
+    require(!index.valid(end) && !session.state(index).retained,
+            "a recycled endpoint must not identify an unrelated session");
+    index.release_path(path);
     index.check_invariants();
 }
 
@@ -897,12 +1050,174 @@ void test_unshared_boundary() {
     index.check_invariants();
 }
 
-// Hits count only while they are recent (§9.3): once a third of the block capacity (Device pages
-// plus Host slabs) has been published since a snapshot's last hit, half of them count, and after
-// two thirds GDSF values it as never hit. A document asked about nine times and then left must not
-// outrank the conversations that follow it for good (issue #222), while one still being asked
-// about keeps its rank even when a round of conversations that missed passes one window between
-// two of its questions (issue #248).
+// A short pause retains evidence. Sustained turnover must eventually displace
+// both a one-time burst (#222) and a periodically reused document (#248).
+void test_exact_retry() {
+    require(private_retry_tail(64, 65) && private_retry_tail(65, 127) &&
+                !private_retry_tail(0, 7) && !private_retry_tail(64, 64) &&
+                !private_retry_tail(127, 128) && !private_retry_tail(127, 129),
+            "an exact retry must not complete or cross a shared block");
+
+    for (const auto count : {64U, 65U, 127U, 128U}) {
+        RecordingBackend backend;
+        PrefixCacheIndex index(small_config(0, 1), backend);
+        auto tokens = make_tokens(count, 67);
+        const auto hashes = block_lookup_hashes(tokens, {});
+        const auto path = insert_sequence(index, backend, tokens);
+        const auto hit = [&](bool exact) {
+            return !index.match(tokens, hashes, {}, count, exact).candidates.empty();
+        };
+        (void)publish_at(index, backend, path, tokens, count, SnapshotKind::Tap, true);
+        require(hit(true) && !hit(false), "sampling needs an exact-capable lookup");
+        ++tokens.back();
+        require(!hit(true), "an edited last token cannot reuse the hidden state");
+        --tokens.back();
+        (void)publish_at(index, backend, path, tokens, count, SnapshotKind::Tap);
+        require(!hit(true), "a recycled snapshot cannot inherit sampling eligibility");
+        index.release_path(path);
+    }
+}
+
+void test_branch_history() {
+    BranchHistory history;
+    const auto tokens = make_tokens(15674, 145);
+    const auto lookup = [&](std::uint32_t cut, std::uint32_t from, bool allow = true) {
+        return history.predict(cut, from, tokens.size(),
+            [&](auto at) { return block_lookup_hash(0, std::span(tokens).first(at), 0); },
+            [&](auto at, double votes) -> BranchHistory::Candidate {
+                if (!allow) { return {}; }
+                return {at, (at - from) * votes};
+            });
+    };
+    require(!lookup(7794, 0, false), "a refused capture is not a cache hit");
+    require(lookup(0, 0) == 7794, "the next traversal can rebuild an evicted cut");
+    require(lookup(7794, 0) == 7794 && lookup(14059, 0) == 7794,
+            "recent repeated demand can outweigh one deeper match");
+    require(lookup(0, 8192) == 14059 && !lookup(0, 15000),
+            "ignore evidence covered by a better resident state");
+    for (int i = 0; i < 300; ++i) { (void)lookup(0, 0); }
+    require(!lookup(0, 0), "probing a prediction must not renew demand");
+    require(lookup(4097, 0) == 4097, "remember a partial block");
+    history.clear();
+    require(!lookup(0, 0), "clearing the cache forgets observations");
+
+    const TapPlannerConfig config{.ladder_tokens = 4096, .min_gap_tokens = 2048,
+                                  .chunk_tokens = 2048};
+    const std::array<TapHint, 3> hints{{{15667, TapHintKind::GenerationOpener},
+                                         {15648, TapHintKind::MessageBoundary},
+                                         {15667, TapHintKind::MessageBoundary}}};
+    const auto planned = plan_taps(tokens.size(), 0, hints, {}, {}, config);
+    require(planned.size() == 4 && planned.front().position == 6144 &&
+                planned[1].position == 7482 &&
+                planned.front().placement == TapPlacement::Flexible,
+            "bound the first uncovered interval without losing the next checkpoint");
+    auto shared = planned;
+    prioritize_peer(shared, 0, 2048, 15616);
+    require(shared.size() + 1 == planned.size() &&
+                std::equal(shared.begin(), shared.end(), planned.begin() + 1),
+            "a known peer takes priority over a speculative gap point");
+    auto issued = planned;
+    prioritize_peer(issued, 1, 6144, 15616);
+    require(issued == planned, "a peer cannot remove an issued capture");
+    prioritize_peer(issued, 0, 0, 4096);
+    require(issued == planned, "a later tap cannot delay the requested branch");
+    const std::array<std::uint32_t, 1> existing{5400};
+    const auto covered = plan_taps(tokens.size(), 0, hints, existing, {}, config);
+    require(covered.size() == 3 && covered.front().position >= existing.front() + 2048,
+            "a balanced checkpoint must keep its distance from a retained frontier");
+    require(publishes_in_prefill(15616, 15635) && !publishes_in_prefill(15617, 15635) &&
+                publishes_in_prefill(15617, 15680),
+            "a live peer can only wait for a tail if prefill completes its block");
+    require(preceding_message(hints, 14059, tokens.size()) == 15648 &&
+                preceding_message(hints, 15660, tokens.size()) == 0,
+            "move the opener only before a short question after an edit");
+    auto capped = config;
+    capped.max_new_taps = 3;
+    require(plan_taps(tokens.size(), 0, hints, {}, {}, capped).front().position == 7482,
+            "a full tap budget must preserve the geometric ladder");
+    const std::array<TapExclusion, 1> media{{{6100, 6200}}};
+    require(plan_taps(tokens.size(), 0, hints, {}, media, config).front().position != 6144,
+            "a balanced checkpoint cannot split an image");
+}
+
+void test_divergence() {
+    RecordingBackend backend;
+    PrefixCacheIndex index(small_config(64, 6), backend);
+    const auto tokens = make_tokens(6 * 64, 91);
+    const auto path = insert_sequence(index, backend, tokens);
+    for (std::uint32_t cut = 64; cut < tokens.size(); ++cut) {
+        auto edited = tokens;
+        ++edited[cut];
+        const auto result = index.match(edited, block_lookup_hashes(edited, {}), {}, edited.size());
+        require(result.divergence == cut && result.path.size() == cut / 64 &&
+                    result.candidates.empty(),
+                "a partial block predicts the cut but cannot restore a running state");
+    }
+    index.release_path(path);
+    index.check_invariants();
+
+    std::vector<std::uint64_t> extras(tokens.size() / kBlockTokens, 17);
+    const auto hashes = block_lookup_hashes(tokens, extras);
+    std::vector<NodeRef> tagged;
+    NodeRef parent;
+    for (std::size_t i = 0; i < hashes.size(); ++i) {
+        parent = index.insert_block(parent, hashes[i], std::span(tokens).subspan(i * 64, 64),
+                                    extras[i], backend.allocate()).node;
+        tagged.push_back(parent);
+    }
+    auto edit = tokens;
+    ++edit[199];
+    require(index.match(edit, block_lookup_hashes(edit, extras), extras, edit.size()).divergence == 199,
+            "an adapter must allow a cut inside a block of the same identity");
+    std::fill(extras.begin(), extras.end(), 23);
+    require(!index.match(edit, block_lookup_hashes(edit, extras), extras, edit.size()).divergence,
+            "other adapter keys must not contribute a match");
+    index.release_path(tagged);
+    index.check_invariants();
+
+    auto source = publish_at(index, backend, path, tokens, 128, SnapshotKind::Tap);
+    index.note_hit(source);
+    const auto carried = index.supersede(source, Supersession::Resumed);
+    require(!index.snapshot(source).hits, "a transferred hit must not stay on the ancestor");
+    auto pressure = insert_sequence(index, backend, make_tokens(64 * 64, 92));
+    const auto slot = index.acquire_device_slot();
+    require(slot.has_value(), "no slot for the aged successor");
+    auto successor = index.publish_snapshot(path[3], 256, {}, std::nullopt, *slot,
+                                             SnapshotKind::Tap, carried);
+    require(!index.snapshot(successor.snapshot).hits, "a delayed write must not revive stale credit");
+    index.release_path(pressure);
+    index.note_hit(successor.snapshot);
+    const auto pending = index.supersede(successor.snapshot, Supersession::NextTap);
+    auto next = publish_at(index, backend, path, tokens, 320, SnapshotKind::Tap);
+    index.inherit_heat(next, pending);
+    index.inherit_heat(next, carried);
+    require(!index.snapshot(successor.snapshot).hits && index.snapshot(next).hits == 1,
+            "a late predecessor transfers its credit once to the published child");
+    index.check_invariants();
+
+    ReuseHeat old, fresh;
+    for (int i = 0; i < 16; ++i) { old.restored(0, 8); }
+    require(old.at(4, 8) == 8 && old.at(8, 8) == 4 && old.at(0, 8) == 16,
+            "a probe must neither consume nor warm a hit");
+    fresh.restored(16, 8);
+    fresh.restored(17, 8);
+    require(fresh.hits(17, 8) > old.hits(17, 8) && !old.hits(UINT64_MAX, 8),
+            "old demand must yield to the new working set");
+    require(!predicted_tap(0, 16, 0, 1) &&
+                predicted_tap(2048, 2060, 0, 1024) == 1984 &&
+                predicted_tap(2049, 2060, 0, 1024) == 2048 &&
+                predicted_tap(2049, 2060, 1025, 1024) == 2049 &&
+                predicted_tap(2049, 2200, 0, 1024) == 2049 &&
+                predicted_tap(2049, 2050, 0, 1024) == 2049 &&
+                !predicted_tap(2049, 2049, 0, 1024),
+            "allow a nearby edit without losing a deep split or moving a retry");
+    require(branch_frontier(1027, 0, 64) == 1027 &&
+                branch_frontier(1027, 0, 64, 256) == 1024 &&
+                !branch_frontier(1027, 1024, 64) &&
+                !branch_frontier(1027, UINT32_MAX, 64),
+            "fixed-shape and exact frontiers must both advance beyond the ancestor");
+}
+
 void test_hits_expire() {
     enum class Age { Recent, OneWindow, TwoWindows };
     // Plain: a conversation's own snapshot hit right after its publication. Burst: a branch point
@@ -942,29 +1257,23 @@ void test_hits_expire() {
                 publish_at(index, backend, chat_path, chat, 64 * 4, SnapshotKind::Endpoint);
             backup_snapshot(index, document);
             backup_snapshot(index, conversation);
-            // A periodic snapshot keeps half its hits for a second window, a branch point or not;
-            // one hit in a burst keeps none past the first, so it does not hold the cache longer
-            // than the hits that earned it.
-            const std::uint32_t half = paused ? 4U : 0U;
             if (age != Age::Recent) {
-                // The document's hits, counted at clock 56, count fully until 141 (56 + 85) and a
-                // periodic snapshot's half until 226. The conversation brings the clock to 64;
-                // 72 blocks bring it to 136, 157 to 221; the next snapshot adds 8.
-                const std::uint32_t blocks = age == Age::OneWindow ? 72U : 157U;
+                // Nine hits at block 56. Clock 136 leaves 2.44 hits, clock
+                // 239 leaves 0.46. Only whole hits enter the density ranking.
+                const std::uint32_t blocks = age == Age::OneWindow ? 72U : 175U;
                 const auto other           = make_tokens(64 * blocks, 82);
                 const auto other_path      = insert_sequence(index, backend, other);
-                require(index.snapshot(document).hits == (age == Age::OneWindow ? 9U : half),
-                        "the window has not passed yet, or a periodic snapshot's half counts");
+                require(index.snapshot(document).hits == (age == Age::OneWindow ? 2U : 0U),
+                        "the burst must decay even for a periodic branch");
                 index.release_path(other_path);
             }
             const auto next      = make_tokens(64 * 4, 83);
             const auto next_path = insert_sequence(index, backend, next);
             const SnapshotRef fresh =
                 publish_at(index, backend, next_path, next, 64 * 4, SnapshotKind::Endpoint);
-            const std::uint32_t counted = age == Age::Recent ? 9U : age == Age::OneWindow ? half : 0U;
+            const std::uint32_t counted = age == Age::Recent ? 7U : age == Age::OneWindow ? 2U : 0U;
             require(index.snapshot(document).hits == counted,
-                    "all hits count within one window, a periodic snapshot's half within two, "
-                    "none after");
+                    "restore weights follow the published block clock");
             backup_snapshot(index, fresh);
             // Equal C / Z: the counted hits decide while there are any, and recency once they expired.
             const bool kept = counted > 0;
@@ -1000,8 +1309,8 @@ void test_lineage_hits() {
     SnapshotRef resume = publish_at(index, backend, path, tokens, 64 * 2, SnapshotKind::Tap);
     for (std::uint32_t turn = 1; turn <= 3; ++turn) {
         index.note_hit(resume);
-        const std::uint32_t carried = index.supersede(resume, Supersession::Resumed);
-        require(carried == turn, "a superseded snapshot passes on the hits it counted");
+        const auto carried = index.supersede(resume, Supersession::Resumed);
+        require(std::uint32_t(carried.weight + 0.5) == turn, "a superseded snapshot passes on the hits it counted");
         require(index.estimate_priority(64 * 2 * turn, 64 * 2 * (turn + 1), false, carried) >
                     index.estimate_priority(64 * 2 * turn, 64 * 2 * (turn + 1), false),
                 "a lineage's hits raise the claim of its next snapshot");
@@ -1017,15 +1326,15 @@ void test_lineage_hits() {
     index.note_hit(resume);
     const SnapshotRef endpoint =
         publish_at(index, backend, path, tokens, 64 * 9 + 7, SnapshotKind::Endpoint);
-    require(index.supersede(resume, Supersession::Endpoint) == 0 &&
+    require(index.supersede(resume, Supersession::Endpoint).weight == 0 &&
                 !index.snapshot(resume).superseded,
             "an endpoint must not supersede the tap a re-rendering client resumes from");
     // An echoing client resumes from the endpoint, and its next endpoint moves past it.
     index.note_hit(endpoint);
-    require(index.supersede(endpoint, Supersession::Endpoint) == 1 &&
+    require(index.supersede(endpoint, Supersession::Endpoint).weight == 1 &&
                 index.snapshot(endpoint).superseded,
             "an endpoint must supersede the endpoint its lineage resumed from");
-    require(index.supersede(endpoint, Supersession::Endpoint) == 0,
+    require(index.supersede(endpoint, Supersession::Endpoint).weight == 0,
             "a superseded snapshot passes on nothing again");
     index.release_path(path);
     index.check_invariants();
@@ -1688,6 +1997,46 @@ void test_random_stress() {
     }
 }
 
+void test_pipeline_taps() {
+    // Resume at a non-aligned checkpoint. A later exact tap must keep the
+    // same input columns as it has when each pass is submitted separately.
+    constexpr auto base = 131U;
+    const auto span = [&](std::uint32_t at, TapPlacement placement) {
+        return pipeline_span(base, 8300, 2048, {base + at, placement});
+    };
+    require(span(6151, TapPlacement::Exact) == 6144, "overlap up to a tapped chunk");
+    require(span(7, TapPlacement::Exact) == 2048, "capture inside the first chunk");
+    require(span(6144, TapPlacement::Exact) == 6144, "drain at an exact chunk end");
+    require(span(6151, TapPlacement::Flexible) == 8192, "reach the next complete chunk");
+    require(span(8299, TapPlacement::Flexible) == 8192, "retain a short tail's starting state");
+    require(pipeline_span(0, 8192, 2048, {8191, TapPlacement::Flexible}) == 6144,
+            "retain a full tail's starting state");
+    require(pipeline_span(base, 120, 2048, {base + 7, TapPlacement::Exact}) == 120,
+            "never extend a final chunk");
+    std::array<PlannedTap, 2> taps{{{3100, TapPlacement::Flexible},
+                                     {6200, TapPlacement::Exact}}};
+    const auto step = pipeline_step(0, 9000, 2048, taps, true);
+    require(step.tokens == 6144 && step.stream_copy && !step.last_chunk_taps,
+            "a history checkpoint does not cross an interior exact tap");
+    require(pipeline_step(0, 9000, 2048, taps, false).tokens == 4096 &&
+                !pipeline_step(1, 9000, 2048, taps, true).stream_copy,
+            "drain when a tail or a draft needs the checkpoint");
+    taps[1].position = 8990;
+    const auto last = pipeline_step(0, 9000, 2048, taps, true);
+    require(last.tokens == 9000 && last.last_chunk_taps &&
+                pipeline_history(taps, 2048, 9000, 2048) == 0 &&
+                pipeline_history(taps, 4096, 9000, 2048) == 1 &&
+                pipeline_history(taps, 8192, 9000, 2048) == 1,
+            "only the final head can own the late exact tap");
+    taps[1].placement = TapPlacement::Flexible;
+    require(pipeline_history(taps, 8192, 9000, 2048) == 2 &&
+                pipeline_history(taps, 6144, 9000, 2048) == 1,
+            "coalesce history hints and retain the final chunk's starting state");
+    taps[0].placement = TapPlacement::Exact;
+    require(pipeline_step(0, 9000, 2048, taps, true).tokens == 2048,
+            "never turn an exact tap into a stream copy");
+}
+
 void test_tap_planner() {
     TapPlannerConfig config;
     config.max_new_taps   = 8;
@@ -1914,6 +2263,20 @@ void test_restore_plan() {
     require(!two.snapshots[0] && two.snapshots[1] && two.snapshots[2] && two.slabs == 16,
             "a snapshot sharing a kept path must cost only its own slabs");
 
+    // Two branches share five blocks. After choosing the hot branch, its sibling
+    // needs just one more block. Pricing its whole path would instead choose an
+    // unrelated, slightly more popular two-block prompt and strand the branch.
+    const std::vector<std::int32_t> fork = {-1, 0, 1, 2, 3, 4, 4, -1, 7};
+    const std::vector<SavedSnapshotShape> branches = {
+        {.anchor = 5, .frontier = 384, .slabs = 4, .hits = 7},
+        {.anchor = 6, .frontier = 384, .slabs = 4, .hits = 0},
+        {.anchor = 8, .frontier = 128, .slabs = 4, .hits = 2},
+    };
+    const auto joined = plan_host_restore(fork, branches, 16, config);
+    require(joined.snapshots == std::vector<bool>({true, true, false}) && joined.slabs == 15 &&
+                chosen_blocks(joined) == std::vector<std::uint32_t>{0, 1, 2, 3, 4, 5, 6},
+            "an already selected shared path must not lower a sibling's restore priority");
+
     // Between otherwise equal snapshots, use decides.
     const std::vector<std::int32_t> roots        = {-1, -1};
     const std::vector<SavedSnapshotShape> equals = {
@@ -1949,11 +2312,16 @@ int main() {
         test_endpoint_tails();
         test_shared_endpoint();
         test_unshared_boundary();
+        test_exact_retry();
+        test_branch_history();
+        test_divergence();
         test_hits_expire();
         test_lineage_hits();
         test_host_only_reattach();
         test_tail_device_fill();
         test_snapshot_pin_holds_anchor_path();
+        test_session_view();
+        test_live_import();
         test_persistence_roundtrip();
         test_restore_plan();
         test_image_only_host_tier();
@@ -1962,6 +2330,7 @@ int main() {
         test_write_through_claim();
         test_image_write_keeps_superseded_tap();
         test_random_stress();
+        test_pipeline_taps();
         test_tap_planner();
         test_settled_taps();
     } catch (const std::exception& error) {

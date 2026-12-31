@@ -27,6 +27,8 @@ FetchContent_Declare(cui GIT_REPOSITORY https://github.com/yappologistic/CUI.git
 FetchContent_Declare(cpui_fonts GIT_REPOSITORY https://github.com/DEEIX-AI/cpui.git
   GIT_TAG 1ae45c625a4f63c00e7c4814a406711393dda7bc SOURCE_SUBDIR assets/fonts)
 FetchContent_MakeAvailable(SDL3 cui cpui_fonts)
+# The portable archive includes the application and its notices, not the CUI SDK.
+set_property(DIRECTORY "${cui_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 if(WIN32)
   # A GUI program needs a private console group for graceful Ctrl+Break.
   set(process_dir "${sdl3_SOURCE_DIR}/src/process/windows")
@@ -132,7 +134,8 @@ install(FILES "${cui_SOURCE_DIR}/third_party/LICENSE-Unicode.txt" DESTINATION li
 if(TARGET volk)
   install(FILES "${volk_SOURCE_DIR}/LICENSE.md" DESTINATION licenses RENAME volk.txt)
 endif()
-add_library(desktop_core STATIC model.cpp process.cpp listener.cpp display.cpp update.cpp metadata.cpp
+add_library(desktop_core STATIC model.cpp model_limits.cpp process.cpp report.cpp listener.cpp display.cpp update.cpp metadata.cpp launcher.cpp
+  ../src/artifact/schema.cpp ../src/artifact/package.cpp ../src/core/weight_view.cpp ../src/core/tensor.cpp ../src/core/dtype.cpp
   launch.cpp ../src/product/launch_config/launch_config.cpp
   ../src/serve/serve_options.cpp ../src/text/banned_scripts.cpp ../src/runtime/engine/public_types.cpp)
 target_include_directories(desktop_core PRIVATE ../include)
@@ -157,9 +160,43 @@ else()
   target_link_libraries(desktop_core PUBLIC dl pthread m)
 endif()
 add_executable(ninfer-desktop WIN32 main.cpp)
+if(WIN32)
+  # SDL uses TaskDialogIndirect for localized buttons with Common Controls 6.
+  # Both entry points pass UTF-8 paths to the shared command-line parser.
+  if(MSVC)
+    set(desktop_manifest windows.manifest)
+  else()
+    enable_language(RC)
+    set(desktop_manifest windows.rc)
+    set_property(SOURCE windows.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/windows.manifest")
+  endif()
+  target_sources(ninfer-desktop PRIVATE ${desktop_manifest})
+endif()
 add_dependencies(ninfer-desktop desktop_notices)
 target_link_libraries(ninfer-desktop PRIVATE desktop_core)
-target_compile_definitions(desktop_core PUBLIC DESKTOP_VERSION="${PROJECT_VERSION}")
+set(DESKTOP_RELEASE "" CACHE STRING "Desktop release version (YYYY-MM-DD.N)")
+set(DESKTOP_UPDATE_KEY "" CACHE STRING "Desktop publisher Ed25519 public key (lowercase hex)")
+if(DESKTOP_RELEASE)
+  if(NOT DESKTOP_RELEASE MATCHES "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][.][1-9][0-9]*$")
+    message(FATAL_ERROR "Expected a desktop version YYYY-MM-DD.N without the tag prefix")
+  endif()
+  string(LENGTH "${DESKTOP_RELEASE}" version_length)
+  if(version_length GREATER 19 OR NOT DESKTOP_UPDATE_KEY)
+    message(FATAL_ERROR "Desktop releases require a valid version and DESKTOP_UPDATE_KEY")
+  endif()
+else()
+  set(DESKTOP_RELEASE "${PROJECT_VERSION}")
+endif()
+if(DESKTOP_UPDATE_KEY)
+  string(LENGTH "${DESKTOP_UPDATE_KEY}" key_length)
+  if(NOT key_length EQUAL 64 OR NOT DESKTOP_UPDATE_KEY MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "Expected the publisher's 32-byte Ed25519 public key in lowercase hex")
+  endif()
+  target_compile_definitions(desktop_core PRIVATE DESKTOP_UPDATE_KEY="${DESKTOP_UPDATE_KEY}")
+endif()
+target_compile_definitions(desktop_core PUBLIC DESKTOP_VERSION="${DESKTOP_RELEASE}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/desktop-version.txt" "${DESKTOP_RELEASE}\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/desktop-version.txt" DESTINATION licenses)
 install(TARGETS ninfer-desktop RUNTIME DESTINATION .)
 install(FILES ../LICENSE "${cui_SOURCE_DIR}/THIRD_PARTY.md"
   "${cui_SOURCE_DIR}/assets/fonts/LICENSE-Geist.txt" "${cui_SOURCE_DIR}/assets/fonts/LICENSE-Inter.txt"
@@ -168,9 +205,19 @@ install(FILES "${cui_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME CUI.txt)
 install(FILES "${sdl3_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses RENAME SDL.txt)
 if(BUILD_TESTING)
   add_executable(desktop_test test.cpp)
+  if(WIN32)
+    target_sources(desktop_test PRIVATE ${desktop_manifest})
+  endif()
+  target_include_directories(desktop_test PRIVATE ../include)
   target_link_libraries(desktop_test PRIVATE desktop_core)
   target_compile_definitions(desktop_test PRIVATE CATALOG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../catalog/models.json")
   add_test(NAME launcher COMMAND desktop_test)
+  add_test(NAME desktop_help COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_help.py"
+                                      "$<TARGET_FILE:ninfer-desktop>")
+  add_test(NAME desktop_archives COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_archives.py"
+                                      "$<TARGET_FILE:desktop_test>" "${CMAKE_COMMAND}")
+  add_test(NAME model_limits COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_models.py"
+                                      "$<TARGET_FILE:desktop_test>")
 endif()
 if(APPLE)
   target_sources(desktop_core PRIVATE cocoa.m)
@@ -179,7 +226,7 @@ endif()
 file(GLOB option_headers CONFIGURE_DEPENDS ../src/product/*_options.h)
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/resources.inc"
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/resources.py" "${CMAKE_CURRENT_BINARY_DIR}/resources.inc"
-  DEPENDS resources.py ../LICENSE routes.json labels.json ../docs/server-options.md ../catalog/models.json
+  DEPENDS resources.py ../LICENSE routes.json labels.json option_names.json option_values.json ../docs/server-options.md ../catalog/models.json
     ../src/serve/serve_options.cpp ${option_headers} VERBATIM)
 target_sources(desktop_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/resources.inc")
 target_sources(desktop_core PRIVATE system.cpp regional.cpp)
@@ -189,4 +236,4 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(desktop_core PRIVATE wayland.cpp)
   target_link_libraries(desktop_core PUBLIC PkgConfig::DBUS)
 endif()
-target_sources(desktop_core PRIVATE window.cpp dialogs.cpp pages.cpp profiles.cpp setup.cpp library.cpp diagnostics.cpp devices.cpp calibration.cpp transfers.cpp)
+target_sources(desktop_core PRIVATE window.cpp text_input.cpp dialogs.cpp pages.cpp profiles.cpp setup.cpp components.cpp library.cpp diagnostics.cpp devices.cpp calibration.cpp transfers.cpp)

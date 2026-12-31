@@ -1,6 +1,7 @@
 #include "system.h"
 #include "model.h"
 #include <charconv>
+#include <chrono>
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
@@ -11,6 +12,8 @@
 #elif defined(__APPLE__)
 extern "C" void cocoa_numbers(char*, char*, char*, int*, int*);
 extern "C" void cocoa_date(int, int, int, char*);
+extern "C" void cocoa_timestamp(double, char*);
+extern "C" void cocoa_readings(char*, char*, char*);
 #else
 #    include <langinfo.h>
 #    include <locale.h>
@@ -124,10 +127,29 @@ string preferred_language() {
 
 RegionalFormats regionalFormats() {
     RegionalFormats f;
+    // Use one local clock sample to find the separators. Elapsed hours can
+    // exceed 23, and must never wrap at midnight or gain an AM/PM marker.
+    string clock;
 #ifdef _WIN32
     f.numbers = f.dates = setting(LOCALE_SNAME);
     f.decimal           = setting(LOCALE_SDECIMAL);
     f.separator         = setting(LOCALE_STHOUSAND);
+    auto symbol         = setting(LOCALE_SPERCENT);
+    if (!symbol.empty()) {
+        auto pattern = setting(LOCALE_IPOSITIVEPERCENT);
+        if (pattern == "2" || pattern == "3") {
+            f.percentPrefix = symbol + (pattern == "3" ? " " : "");
+            f.percentSuffix.clear();
+        } else
+            f.percentSuffix = (pattern == "0" ? " " : "") + symbol;
+    }
+    SYSTEMTIME sample{};
+    sample.wHour   = 9;
+    sample.wMinute = 34;
+    sample.wSecond = 56;
+    wchar_t time[128]{};
+    if (GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOTIMEMARKER, &sample, nullptr, time, 128))
+        clock = utf8(time);
     auto grouping       = setting(LOCALE_SGROUPING);
     for (char c : grouping)
         if (c >= '1' && c <= '9') f.groups.push_back(c - '0');
@@ -137,6 +159,13 @@ RegionalFormats regionalFormats() {
     char name[128]{}, decimal[128]{}, separator[128]{};
     int first = 0, next = 0;
     cocoa_numbers(name, decimal, separator, &first, &next);
+    char before[128]{}, after[128]{}, time[128]{};
+    cocoa_readings(before, after, time);
+    if (*before || *after) {
+        f.percentPrefix = before;
+        f.percentSuffix = after;
+    }
+    clock     = time;
     f.numbers = f.dates = tag(name);
     f.decimal           = decimal;
     f.separator         = separator;
@@ -157,9 +186,38 @@ RegionalFormats regionalFormats() {
             f.groups.push_back(static_cast<unsigned char>(*groups));
         }
     }
+    // POSIX LC_NUMERIC has no percent pattern. Use the CLDR conventions
+    // for the supported languages, with the numeric locale's region.
+    const auto language = f.numbers.substr(0, f.numbers.find('-'));
+    if (language == "tr" || language == "eu") {
+        f.percentPrefix = language == "tr" ? "%" : "% ";
+        f.percentSuffix.clear();
+    } else if (language == "ru" ||
+               (language == "de" && f.numbers != "de-CH" && f.numbers != "de-LI") ||
+               (language == "fr" && f.numbers != "fr-CH") || f.numbers == "es" ||
+               f.numbers == "es-ES" || f.numbers == "es-GQ" || f.numbers == "es-PH" ||
+               language == "da" || language == "fi" || language == "sv" || language == "no" ||
+               language == "nb" || language == "nn" || language == "be" || language == "cs" ||
+               language == "sk" || language == "sl" || language == "ro") {
+        f.percentSuffix = " %";
+    }
     Locale calendar(LC_TIME_MASK, category("LC_TIME").c_str());
-    if (calendar.value) f.dates = tag(nl_langinfo_l(_NL_LOCALE_NAME(LC_TIME), calendar.value));
+    if (calendar.value) {
+        f.dates = tag(nl_langinfo_l(_NL_LOCALE_NAME(LC_TIME), calendar.value));
+        std::tm sample{};
+        sample.tm_hour = 9;
+        sample.tm_min  = 34;
+        sample.tm_sec  = 56;
+        char time[128]{};
+        if (strftime_l(time, sizeof(time), "%X", &sample, calendar.value)) clock = time;
+    }
 #endif
+    const auto hours = clock.find('9'), minutes = clock.find("34"), seconds = clock.find("56");
+    if (hours < minutes && minutes < seconds && seconds != string::npos) {
+        f.afterHours   = clock.substr(hours + 1, minutes - hours - 1);
+        f.afterMinutes = clock.substr(minutes + 2, seconds - minutes - 2);
+        if (clock.ends_with("秒")) f.afterSeconds = "秒";
+    }
     if (f.decimal.empty()) f.decimal = ".";
     if (f.numbers.empty()) f.numbers = "C";
     if (f.dates.empty()) f.dates = "C";
@@ -180,6 +238,16 @@ string RegionalFormats::number(uint64_t value) const {
     return text;
 }
 
+string RegionalFormats::percent(uint64_t value) const {
+    return percentPrefix + number(value) + percentSuffix;
+}
+
+string RegionalFormats::elapsed(uint64_t seconds) const {
+    auto field = [](uint64_t value) { return (value < 10 ? "0" : "") + std::to_string(value); };
+    return field(seconds / 3600) + afterHours + field(seconds / 60 % 60) + afterMinutes +
+           field(seconds % 60) + afterSeconds;
+}
+
 string RegionalFormats::display(const Option& option, string value, bool editing) const {
     if (option.numeric() == Option::Numeric::Integer && !option.identifier() && !editing) {
         uint64_t n;
@@ -195,6 +263,22 @@ string RegionalFormats::display(const Option& option, string value, bool editing
 }
 
 string RegionalFormats::argument(const Option& option, const string& value) const {
+    // Commas separate entries even in a decimal-comma locale. Accept spaces
+    // around separators, but never join two digits or trim a path or text.
+    if (option.kind == "A,B,..." || option.name == "copies" ||
+        option.name == "post-thinking-sampler") {
+        string result;
+        for (size_t start = 0;;) {
+            const auto last  = value.find_first_of(",;\n", start);
+            auto piece       = value.substr(start, last - start);
+            const auto first = piece.find_first_not_of(" \t");
+            if (first != string::npos)
+                result += piece.substr(first, piece.find_last_not_of(" \t") - first + 1);
+            if (last == string::npos) return result;
+            result += value[last];
+            start = last + 1;
+        }
+    }
     const auto type = option.numeric();
     if (type == Option::Numeric::Text || option.identifier()) return value;
     const bool real = type == Option::Numeric::Real;
@@ -235,6 +319,38 @@ string RegionalFormats::argument(const Option& option, const string& value) cons
     return whole + "." + value.substr(point + decimal.size());
 }
 
+string regionalTimestamp(std::time_t when) {
+    if (when <= 0) return {};
+    char text[256]{};
+#ifdef __APPLE__
+    cocoa_timestamp(double(when), text);
+#else
+    std::tm local{};
+#    ifdef _WIN32
+    if (localtime_s(&local, &when)) return {};
+    SYSTEMTIME value{};
+    value.wYear   = WORD(local.tm_year + 1900);
+    value.wMonth  = WORD(local.tm_mon + 1);
+    value.wDay    = WORD(local.tm_mday);
+    value.wHour   = WORD(local.tm_hour);
+    value.wMinute = WORD(local.tm_min);
+    value.wSecond = WORD(local.tm_sec);
+    wchar_t date[128]{}, clock[128]{};
+    if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &value, nullptr, date, 128,
+                        nullptr) &&
+        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &value, nullptr, clock, 128))
+        return utf8(date) + " " + utf8(clock);
+#    else
+    if (!localtime_r(&when, &local)) return {};
+    Locale calendar(LC_TIME_MASK, category("LC_TIME").c_str());
+    if (calendar.value && strftime_l(text, sizeof(text), "%x %X", &local, calendar.value))
+        return text;
+#    endif
+    if (!std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local)) return {};
+#endif
+    return text;
+}
+
 string regionalDate(const string& iso) {
     // Catalog dates are validated civil dates, not instants in a time zone.
     if (iso.size() != 10) return iso;
@@ -256,10 +372,16 @@ string regionalDate(const string& iso) {
 #else
     Locale calendar(LC_TIME_MASK, category("LC_TIME").c_str());
     if (calendar.value) {
+        // Some short date formats include the weekday or day of year.
+        // Derive both from the civil day, even if it did not exist in local time.
+        const auto y                      = std::chrono::year{year};
+        const std::chrono::sys_days civil = y / month / day;
         std::tm date{};
         date.tm_year = year - 1900;
         date.tm_mon  = month - 1;
         date.tm_mday = day;
+        date.tm_wday = std::chrono::weekday{civil}.c_encoding();
+        date.tm_yday = int((civil - std::chrono::sys_days{y / 1 / 1}).count());
         char text[128]{};
         if (strftime_l(text, sizeof(text), "%x", &date, calendar.value)) return text;
     }

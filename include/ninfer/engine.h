@@ -262,7 +262,8 @@ public:
     // media cache. Session slot files stay. Raises RequestError(Overloaded) while a request runs;
     // one that waits starts afterwards.
     void clear_context_cache();
-    // Per-cell occupancy as of the last Engine unit boundary.
+    // Published at Engine unit boundaries. The hybrid cache reports one slot per lane
+    // while reuse is enabled. Slot files require a Host tier in the hybrid cache.
     [[nodiscard]] std::vector<SlotState> slot_states() const;
 
 private:

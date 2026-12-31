@@ -4,14 +4,23 @@
 #include <memory>
 
 namespace desktop {
-Strings wrapText(const string& body, float width, float size, bool bold) {
+Strings wrapText(const string& body, float width, float size, bool bold, size_t limit) {
     Strings lines;
     auto* start = body.c_str();
-    while (*start) {
+    while (*start && lines.size() < limit) {
         const char *end = start, *split = nullptr;
+        Uint32 previous = 0;
         while (*end && *end != '\n') {
             auto* next = end;
-            SDL_StepUTF8(&next, nullptr);
+            const auto cp = SDL_StepUTF8(&next, nullptr);
+            // Han and kana do not need spaces to wrap. A Latin model name
+            // before a long Japanese phrase must not consume a line by itself.
+            const bool hanOrKana = (cp >= 0x4e00 && cp <= 0x9fff) ||
+                                   (cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x30a1 && cp <= 0x30fa);
+            if (end != start && hanOrKana && previous != U'「' && previous != U'（' &&
+                previous != U'『' && previous != U'(')
+                split = end;
+            previous = cp;
             if (end != start && textWidth(string(start, next), size, bold) > width) {
                 if (split) end = split;
                 break;
@@ -37,19 +46,23 @@ struct ActionButton {
 };
 
 struct Dialog {
-    const App& app;
+    const Palette& p;
+    bool japanese;
+    Uint32 fileEvent;
+    SDL_WindowID parent;
     float width, height, scale, area;
     Strings lines, alert;
     std::vector<ActionButton> buttons;
     int offset = 0, focus = 0, over = -1, down = -1, rows;
     bool warning;
 
-    Dialog(const App& owner, const string& body, const Strings& options, const string& caution)
-        : app(owner) {
-        auto display = SDL_GetDisplayForWindow(app.window);
+    Dialog(SDL_Window* window, const Palette& palette, bool jp, Uint32 event, const string& body,
+           const Strings& options, const string& caution)
+        : p(palette), japanese(jp), fileEvent(event), parent(SDL_GetWindowID(window)) {
+        auto display = SDL_GetDisplayForWindow(window);
         SDL_Rect bounds{};
         if (!SDL_GetDisplayUsableBounds(display, &bounds)) bounds = {0, 0, 1024, 768};
-        scale = SDL_GetWindowDisplayScale(app.window) / SDL_GetWindowPixelDensity(app.window);
+        scale = SDL_GetWindowDisplayScale(window) / SDL_GetWindowPixelDensity(window);
         if (!(scale > 0)) scale = 1;
         width           = std::clamp(bounds.w / scale - 48, 300.f, 570.f);
         float available = width - 2 * pad;
@@ -101,8 +114,7 @@ struct Dialog {
     int last() const { return std::max(0, int(lines.size()) - rows); }
 
     void draw(Scene& s) const {
-        s.japanese = app.interfaceLanguage() == "ja";
-        auto& p = app.p;
+        s.japanese = japanese;
         s.box(0, 0, width + 1, height + 1, p.panel);
         s.icon(pad, pad + 1, warning ? CUI_ICON_TRIANGLE_ALERT : CUI_ICON_INFO,
                warning ? p.warning : p.link, 19);
@@ -122,8 +134,8 @@ struct Dialog {
         for (int i = 0; i < int(buttons.size()); ++i) {
             auto& b        = buttons[i];
             bool highlight = focus == i;
-            Ink fill       = highlight ? p.accent : over == i ? p.tint : p.raised;
-            Ink ink        = highlight ? p.onAccent : over == i ? p.link : p.text;
+            Ink fill       = highlight ? p.accent : over == i ? p.tint : p.button;
+            Ink ink        = highlight ? p.onAccent : over == i ? p.link : p.buttonText;
             float press    = (over == i && down == i) ? 1 : 0;
             s.box(b.x, b.y + press, b.w, b.h - press, fill, 7);
             float y = b.y + 10 + press;
@@ -135,11 +147,12 @@ struct Dialog {
         }
     }
 
-    int run(SDL_Window* child, const string& body) {
+    int run(SDL_Window* child, const string& body, const std::function<bool()>& refresh) {
         Display display(child, false);
         bool dirty      = true;
         const int count = int(buttons.size());
         for (;;) {
+            if (refresh()) dirty = true;
             if (dirty) {
                 Scene s;
                 draw(s);
@@ -154,8 +167,8 @@ struct Dialog {
                 SDL_PushEvent(&e);
                 return 0;
             }
-            if (e.type == app.fileEvent || e.type == SDL_EVENT_SYSTEM_THEME_CHANGED ||
-                e.type == SDL_EVENT_LOCALE_CHANGED) {
+            if (e.type == fileEvent || e.type == SDL_EVENT_SYSTEM_THEME_CHANGED ||
+                e.type == SDL_EVENT_LOCALE_CHANGED || workAreaEvent(e, parent)) {
                 pending.push_back(e);
                 continue;
             }
@@ -211,9 +224,33 @@ struct Dialog {
 
     ~Dialog() {
         for (auto& e : pending)
-            if (!SDL_PushEvent(&e) && e.type == app.fileEvent) SDL_free(e.user.data1);
+            if (!SDL_PushEvent(&e) && e.type == fileEvent) SDL_free(e.user.data1);
     }
 };
+
+std::optional<int> linuxDialog(SDL_Window* window, const Palette& p, bool jp, Uint32 fileEvent,
+                               const string& title, const string& message, const Strings& buttons,
+                               const string& caution, const string& body,
+                               const std::function<bool()>& refresh) {
+    try {
+        Dialog dialog(window, p, jp, fileEvent, message, buttons, caution);
+        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> child(
+            SDL_CreateWindow(title.c_str(), int(std::ceil(dialog.width * dialog.scale)),
+                             int(std::ceil(dialog.height * dialog.scale)),
+                             SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN),
+            SDL_DestroyWindow);
+        if (child) {
+            if (!(SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+                SDL_SetWindowParent(child.get(), window);
+                SDL_SetWindowModal(child.get(), true);
+            }
+            if (SDL_ShowWindow(child.get())) return dialog.run(child.get(), body, refresh);
+        }
+    } catch (const std::exception& e) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", e.what());
+    }
+    return {};
+}
 } // namespace
 #endif
 
@@ -225,23 +262,9 @@ int App::prompt(const string& title, const string& message, const Strings& butto
     dragging     = false;
     pressed      = -1;
 #ifdef __linux__
-    try {
-        Dialog dialog(*this, message, buttons, caution);
-        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> child(
-            SDL_CreateWindow(title.c_str(), int(std::ceil(dialog.width * dialog.scale)),
-                             int(std::ceil(dialog.height * dialog.scale)),
-                             SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN),
-            SDL_DestroyWindow);
-        if (child) {
-            if (!(SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
-                SDL_SetWindowParent(child.get(), window);
-                SDL_SetWindowModal(child.get(), true);
-            }
-            if (SDL_ShowWindow(child.get())) return dialog.run(child.get(), body);
-        }
-    } catch (const std::exception& e) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", e.what());
-    }
+    if (auto choice = linuxDialog(window, p, interfaceLanguage() == "ja", fileEvent, title, message,
+                                  buttons, caution, body, [this] { return refreshAppearance(); }))
+        return *choice;
 #endif
     if (buttons.size() == 1) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), body.c_str(), window);
@@ -250,7 +273,9 @@ int App::prompt(const string& title, const string& message, const Strings& butto
     std::vector<SDL_MessageBoxButtonData> actions;
     for (auto& text : buttons) {
         SDL_MessageBoxButtonData item{};
-        if (actions.empty()) item.flags = SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
+        if (actions.empty())
+            item.flags =
+                SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
         item.buttonID = int(actions.size());
         item.text     = text.c_str();
         actions.push_back(item);
@@ -261,7 +286,64 @@ int App::prompt(const string& title, const string& message, const Strings& butto
     return SDL_ShowMessageBox(&box, &id) ? id : 0;
 }
 
+void showStartupError(SDL_Window* window, StartupError::Code code, const fs::path& home,
+                      string language, string theme) {
+    // A competing instance must never write the directory it failed to acquire.
+    [[maybe_unused]] bool neutral = false;
+    if (code == StartupError::Locked) {
+        try {
+            State settings(home);
+            if (language.empty()) language = settings.language;
+            if (theme.empty()) theme = settings.theme;
+            neutral = settings.neutral;
+        } catch (const StartupError&) {}
+    }
+    if (language.empty() || language == "system") language = preferred_language();
+    Catalog catalog;
+    auto t    = [&](const string& key) { return translate(catalog, languageIndex(language), key); };
+    string body;
+    switch (code) {
+    case StartupError::Locked:
+        body = t("Закройте другой лаунчер или сервер, который использует эту папку. Проверьте "
+                 "права доступа.");
+        break;
+    case StartupError::Folder:
+        body = t("Не удалось открыть папку данных. Проверьте путь и права на чтение и запись.");
+        break;
+    case StartupError::Settings:
+        body = t("Не удалось загрузить настройки. Проверьте доступ к файлу. Если он повреждён, "
+                 "восстановите его из резервной копии.");
+        break;
+    }
+    if (!home.empty())
+        body += "\n" + utf8(code == StartupError::Settings ? home / "settings.json" : home);
+#ifdef __linux__
+    AppearanceSource appearance;
+    std::optional<Appearance> last;
+    Palette p;
+    auto refresh = [&] {
+        auto updated = appearance.read();
+        if (last == updated) return false;
+        last = updated;
+        p.apply(theme.empty() || theme == "system" ? updated.dark : theme == "dark", updated,
+                neutral);
+        return true;
+    };
+    if (linuxDialog(window, p, language == "ja", 0, "NInfer-all", body, {t("Закрыть")}, {}, body,
+                    refresh))
+        return;
+#endif
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NInfer-all", body.c_str(), nullptr);
+}
+
 void App::showError(const string& message) { prompt("NInfer-all", message, {t("Закрыть")}); }
+
+void App::showError(const OptionError& error) {
+    auto message = failureText(error);
+    if (secret(error.key)) return showError(message);
+    if (prompt("NInfer-all", message, {t("Закрыть"), t("Документация")}) == 1)
+        openReference(error.key);
+}
 
 bool App::confirm(const string& title, const string& question, const string& yes, bool interrupts) {
     return prompt(title, question, {t("Отмена"), yes}, interrupts) == 1;

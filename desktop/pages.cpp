@@ -8,34 +8,49 @@ namespace {
 const Strings pages                   = {"Запуск сервера", "Изменения",   "Каталог моделей",
                                          "Обновления",     "Диагностика", "Профили",
                                          "Настройки",      "О программе", "Компоненты"};
-const std::map<string, string> labels = {{"config", "Файлы настроек"},
-                                         {"max-context", "Размер контекста"},
-                                         {"temperature", "Температура"},
-                                         {"api-key", "Ключ API"},
-                                         {"admin-token", "Токен администратора"},
-                                         {"top-p", "Top P"},
-                                         {"max-concurrency", "Одновременные запросы"},
-                                         {"thinking", "Рассуждения"},
-                                         {"vision", "Обработка изображений"},
-                                         {"port", "Порт"},
-                                         {"host", "Адрес сервера"},
-                                         {"device", "Видеокарта"},
-                                         {"devices", "Порядок видеокарт"},
-                                         {"copies", "Копии модели"},
-                                         {"device-profile", "Профиль видеокарты"},
-                                         {"device-profile-path", "Файл профиля GPU"},
-                                         {"cuda-backend", "Версия CUDA"},
-                                         {"no-ngram-table", "Таблица n-грамм"},
-                                         {"expert-direct", "Прямое чтение с NVMe · Linux"},
-                                         {"kv-capacity", "Ёмкость KV-кэша"},
-                                         {"kv-dtype", "Формат KV-кэша"},
-                                         {"prefix-reuse", "Повторное использование префикса"}};
 
-string displayName(string k) {
-    if (labels.contains(k)) return labels.at(k);
-    std::replace(k.begin(), k.end(), '-', ' ');
-    if (!k.empty()) k[0] = char(std::toupper(static_cast<unsigned char>(k.front())));
-    return k;
+// Keep the right edge fixed as counts grow. The returned edge bounds the adjacent label.
+float countBadge(Scene& scene, const Palette& p, const Display* display, float right, float top,
+                 size_t count) {
+    const auto text = std::to_string(count);
+    const auto advance =
+        display ? display->advance(text, 12, scene.japanese, true) : textWidth(text, 12, true);
+    const float width = std::max(24.f, std::ceil(advance) + 10);
+    const float left  = right - width;
+    const float inset = (width - advance) / 2;
+    scene.box(left, top, width, 20, p.tint, 6);
+    scene.text(left + inset, top + 3, width - inset, text, p.link, 12, true);
+    return left;
+}
+
+// A newer package can add these modes to a setting with no built-in mode titles.
+const char* commonMode(const string& value) {
+    if (value == "auto") return "Авто";
+    if (value == "on") return "Вкл.";
+    if (value == "off") return "Выкл.";
+    return nullptr;
+}
+
+// The compound sampler, individual fields and the switch can overwrite one
+// another. Only an explicit edit changes which spelling takes precedence.
+bool samplerPeers(const Profile& profile, const string& key) {
+    auto answer = [](const string& name) {
+        return name == "post-thinking" || name.starts_with("post-thinking-");
+    };
+    return answer(key) &&
+           std::any_of(profile.values.begin(), profile.values.end(),
+                       [&](const auto& pair) { return pair.first != key && answer(pair.first); });
+}
+
+void applyOption(Profile& profile, const Catalog& catalog, const string& key, string value) {
+    profile.values[key] = std::move(value);
+    if (!samplerPeers(profile, key)) return;
+    // Keep every other flag and the edited option's own repetitions in order.
+    auto entries = profile.entries(catalog);
+    profile.order.clear();
+    for (const auto& entry : entries)
+        if (entry.first != key) profile.order.push_back(entry.first);
+    profile.order.resize(entries.size(), key);
 }
 
 string commandPreview(const State& state, const Catalog& catalog) {
@@ -70,6 +85,8 @@ string commandPreview(const State& state, const Catalog& catalog) {
 #endif
     return out;
 }
+
+bool onMonitor(const App& app) { return app.page == 4 && app.tab == App::Tab::Monitor; }
 } // namespace
 
 void App::nav(int next) {
@@ -78,8 +95,9 @@ void App::nav(int next) {
         return;
     }
     if (sheet != Sheet::None) openSheet(Sheet::None);
-    sendReport = false;
-    selectedVersion.clear();
+    prepareReport = false;
+    reportLines.clear();
+    clearVersion();
     baseModel.clear();
     extras.clear();
     fromLibrary = false;
@@ -95,6 +113,13 @@ void App::nav(int next) {
     query.clear();
     group.clear();
     dirty = true;
+}
+
+void App::search(const string& title) {
+    prompt(title, query, "Найти", [this] {
+        query  = field.text();
+        scroll = destination = 0;
+    });
 }
 
 void App::heading(const string& label) {
@@ -119,28 +144,141 @@ void App::line(string label, string detail, string action, Action click, bool pr
     y += 65;
 }
 
-string App::optionText(const Option& o, const string& value, const RegionalFormats& region) const {
-    if (value == "unset") return t("Не задано");
-    if (value == "on" || value == "off" || value == "auto")
-        return t(value == "on" ? "Вкл." : value == "off" ? "Выкл." : "Авто");
-    if (o.numeric() != Option::Numeric::Text) {
-        if (value == "unset" || value == "none") return t("Не задано");
-        if (value == "model setting" || value == "the native window") return t("По модели");
-        if (value.starts_with("auto:") || value.starts_with("auto (")) return t("Авто");
-        if (value.starts_with("0 (off)")) return "0 · " + t("Выкл.");
-    }
-    return region.display(o, value);
+string App::optionBase(const Option& option, const Args& settings) {
+    auto base = modelInfo().baseline(option, settings);
+    return serverHelp.listed(option.name, base) ? base : string{};
 }
 
-string App::optionLimits(const Option& o, const RegionalFormats& region) {
-    auto text = draftLaunch().limits(o, [&](uint64_t n) { return region.number(n); });
-    if (o.numeric() == Option::Numeric::Text) return text;
-    if (text.ends_with("auto")) text.replace(text.size() - 4, 4, t("Авто"));
-    if (text.ends_with("off")) text.replace(text.size() - 3, 3, t("Выкл."));
+string App::optionHint(const Option& option) const {
+    auto syntax = serverHelp.changedSyntax(option.name);
+    if (!syntax.empty()) {
+        string labels;
+        for (const auto& mode : split(syntax, '|')) {
+            if (!labels.empty()) labels += " / ";
+            if (mode == "N")
+                labels += t("Целое число");
+            else if (mode == "F" || mode == "X")
+                labels += t("Число");
+            else if (mode == "PATH")
+                labels += t("Путь");
+            else if (mode == "FILE")
+                labels += t("Файл");
+            else if (mode == "DIR")
+                labels += t("Папка");
+            else if (mode == "flag")
+                labels += t("Включить при запуске");
+            else
+                labels += optionMode(option, mode);
+        }
+        return t("Синтаксис установленного сервера") + "   " + labels;
+    }
+    return option.hint.at(language);
+}
+
+string App::optionText(const Option& o, const string& value, const RegionalFormats& region) const {
+    if (value.empty()) {
+        if (!serverHelp.changedSyntax(o.name).empty()) return t("Задаёт сервер");
+        return o.baseTitle.empty() ? t("Не задано") : o.baseTitle.at(language);
+    }
+    if (o.name == "device-profile") return modeTitle(value);
+    if (o.name == "no-ngram-table" && value == "on") return t("Отключить при запуске");
+    if (auto title = o.choiceTitles.find(value); title != o.choiceTitles.end())
+        return title->second.at(language);
+    if (auto title = commonMode(value); title && o.fromPackage(value)) return t(title);
+    auto result = region.display(o, value);
+    if (!o.base.empty() && !o.baseTitle.empty() && o.equivalent(value, o.base))
+        result += " · " + o.baseTitle.at(language);
+    return result;
+}
+
+string App::optionMode(const Option& option, const string& value) const {
+    const auto entry = option.choiceTitles.find(value);
+    if (entry == option.choiceTitles.end()) {
+        if (auto title = commonMode(value)) return t(title) + " (" + value + ")";
+        return value;
+    }
+    const auto title = optionText(option, value, formats);
+    // Format names such as BF16 have the same spelling in every language.
+    if (title == value || std::all_of(entry->second.begin(), entry->second.end(),
+                                      [&](const auto& text) { return text == title; }))
+        return value;
+    return title + " (" + value + ")";
+}
+
+string App::optionLimits(const Option& o, const RegionalFormats& region, const Strings& buttons,
+                         bool syntax) {
+    if (!serverHelp.listed(o.name)) return {};
+    const auto& info = modelInfo();
+    if (o.name == "lookup-draft-tokens" && info.qwen35()) return t("Недоступно");
+    if (o.packageOnly()) return o.kind == "unsupported" || o.fixedChoices() ? "" : o.kind;
+    if (o.fixedChoices()) return {};
+    if (o.name == "post-thinking-sampler") return t("Поля через запятую");
+    if (o.name == "batch-draft-tokens") return "0–15   ·   " + t("Пример") + " 4,2,0";
+    if (o.name == "stage-layers") return t("От 1") + "   ·   " + t("Пример") + " 16,24";
+    if (o.name == "tensor-split") return t("Пример") + " 2,1";
+    auto text = draftLaunch().limits(
+        o, [&](uint64_t n) { return region.number(n); }, &info,
+        [&](const string& value) {
+            // The editor already displays these modes as named buttons.
+            if (!serverHelp.listed(o.name, value) ||
+                std::find(buttons.begin(), buttons.end(), value) != buttons.end())
+                return string{};
+            return syntax ? optionMode(o, value) : optionText(o, value, region);
+        });
+    if (o.name == "max-context" && !info.ceiling(o.name, draftSettings())) {
+        if (info.native)
+            return t("От 1") + " · " + t("Исходный контекст") + " " + region.number(info.native);
+        return t("От 1") + " · " + t("максимум зависит от модели");
+    }
+    if (o.name == "prefill-chunk") {
+        if (info.family == ModelInfo::DeepSeek) return "0–" + region.number(4096) + " · ×128";
+        if (info.family == ModelInfo::Muse) return "0 / 512–" + region.number(4096) + " · ×128";
+    }
+    if (o.numeric() == Option::Numeric::Text) {
+        static const Args types = {{"DIR", "Папка"},
+                                   {"FILE", "Файл"},
+                                   {"PATH", "Путь"},
+                                   {"KEY", "Ключ"},
+                                   {"NAME", "Имя"},
+                                   {"SIZE", "Размер"},
+                                   {"TEXT", "Текст"},
+                                   {"MHZ", "МГц"},
+                                   {"FNAME[,FNAME...]", "Пути через запятую"},
+                                   {"FNAME[,...]", "Пути через запятую"},
+                                   {"FNAME:SCALE[,...]", "Файл и вес через двоеточие"},
+                                   {"START END", "Первый и последний слой"},
+                                   {"PATH|OWNER/REPO[:FILE]", "Путь или репозиторий"}};
+        if (text == "NAME=PATH") return t("Имя") + "=" + t("Путь");
+        return types.contains(text) ? t(types.at(text)) : text;
+    }
     return text;
 }
 
-void App::editor(const string& key) {
+Strings App::editorChoices(const Option& o) {
+    const auto& key = o.name;
+    auto choices    = o.modes();
+    if (key == "max-context")
+        choices.insert(choices.end(), {"8192", "16384", "32768", "65536", "131072"});
+    if (key == "max-concurrency")
+        for (int n : {1, 2, 4, 8, 16, 32, 64})
+            if (n <= draftLaunch().lanes()) choices.push_back(std::to_string(n));
+    const auto& info = modelInfo();
+    if (key == "draft-tokens") {
+        for (int n = 1; n <= 15; ++n) choices.push_back(std::to_string(n));
+    }
+    std::erase_if(choices, [&](const string& value) {
+        return !serverHelp.listed(key, value) || !info.accepts(key, value) ||
+               (o.numeric() != Option::Numeric::Text &&
+                !draftLaunch().validNumber(o, value, &info));
+    });
+    if (key == "host") choices = {"127.0.0.1", "0.0.0.0", "::1"};
+    if (key == "port") choices = {"8080", "9000", "11434"};
+    return choices;
+}
+
+void App::editor(const string& key, bool customNumber) {
+    if (!serverHelp.listed(key) && !serverHelp.changedSyntax(key).empty())
+        return openReference(key);
     if (key == "config") return nav(9);
     if (key == "device-profile") {
         diagnosticsTab(Tab::GPU);
@@ -155,41 +293,40 @@ void App::editor(const string& key) {
         return;
     }
     auto& o = catalog.options.at(key);
-    Strings choices;
-    if (o.kind.find('|') != string::npos)
-        for (auto& v : split(o.kind, '|')) {
-            if ((v[0] >= 'a' && v[0] <= 'z') || std::isdigit(static_cast<unsigned char>(v[0])))
-                choices.push_back(v);
-        }
-    if (o.binary()) choices = {"on", "off"};
-    if (key == "max-context") choices = {"8192", "16384", "32768", "65536", "131072"};
-    if (key == "max-concurrency")
-        for (int n : {1, 2, 4, 8, 16, 32, 64})
-            if (n <= draftLaunch().lanes()) choices.push_back(std::to_string(n));
-    if (key == "host") choices = {"127.0.0.1", "0.0.0.0", "::1"};
-    if (key == "port") choices = {"8080", "9000", "11434"};
+    const auto& info = modelInfo();
     auto v = get(state.draft.values, key);
     if (v.empty() && !secret(key)) v = get(draftSettings(), key);
-    if (v.empty() && o.base.find_first_of(" \n") == string::npos && o.base != "unset" &&
-        o.base != "off" && o.base != "none")
-        v = o.base;
+    const auto base = optionBase(o, draftSettings());
+    if (v.empty() && !base.empty() && info.accepts(key, base) &&
+        (o.numeric() == Option::Numeric::Text || draftLaunch().validNumber(o, base, &info)))
+        v = base;
+    // A named mode is not a starting number. Do not copy its CLI token
+    // into the field when the user explicitly requests a custom value.
+    if (customNumber && o.numeric() != Option::Numeric::Text) {
+        const auto modes = o.modes();
+        if (std::find(modes.begin(), modes.end(), v) != modes.end()) v.clear();
+    }
     editFormats = formats;
     prompt(
-        secret(key) ? t(displayName(key)) : "--" + key, editFormats.display(o, v, true),
-        t("Применить значение"),
+        key, editFormats.display(o, v, true),
+        samplerPeers(state.draft, key) ? "Применить последним" : "Применить значение",
         [this, key] {
             Profile next = state.draft;
-            if (secret(key) && input.empty()) return;
-            if (input.empty())
-                next.values.erase(key);
-            else
-                next.values[key] = editFormats.argument(catalog.options.at(key), input);
-            if (key == "ngram-table" && !input.empty()) next.values.erase("no-ngram-table");
+            if (secret(key) && field.text().empty()) return;
+            if (field.text().empty()) return state.resetOptions({key});
+            applyOption(next, catalog, key,
+                        editFormats.argument(catalog.options.at(key), field.text()));
+            if (key == "ngram-table" && !field.text().empty()) next.values.erase("no-ngram-table");
             next.argv(catalog, true);
             state.draft = std::move(next);
         },
-        choices);
+        editorChoices(o), secret(key));
     editKey = key;
+    if (key == "control-vector-layer-range")
+        inputHint = [this] {
+            return t("Введите два номера через пробел, например 2 8. Диапазон включает оба слоя и "
+                     "действует на все векторы.");
+        };
 }
 
 void App::row(const Option& o, bool first, bool last) {
@@ -201,19 +338,46 @@ void App::row(const Option& o, bool first, bool last) {
     }
     auto& values = state.draft.values;
     string k     = o.name;
+    const auto firstTarget = targets.size();
     bool changed = values.contains(k);
     auto& effective = draftSettings();
     auto inherited  = preview.sources.contains(k);
-    auto base       = get(preview.inherited, k, o.base);
-    auto value      = get(values, k, get(effective, k, o.base));
+    const auto& info    = modelInfo();
+    auto base              = get(preview.inherited, k, optionBase(o, effective));
+    const auto issue    = std::find_if(modelIssues.begin(), modelIssues.end(),
+                                       [&](const ModelIssue& item) { return item.key == k; });
+    const bool problem  = issue != modelIssues.end();
+    auto value          = get(values, k, get(effective, k, base));
+    const bool noVision = k == "vision" && value != "on" && !info.accepts(k, "on");
+    const bool missing     = !serverHelp.listed(k);
+    const bool disabled    = missing || o.kind == "unsupported" || noVision ||
+                             (k == "lookup-draft-tokens" && info.qwen35() && !problem);
     if (secret(k))
         value = !changed && !inherited ? "—"
                 : !value.empty()       ? "••••••"
                                        : t(k == "api-key" ? "Ввести ключ" : "Ввести токен");
-    bool pinned    = changed && !secret(k) && !previewFailed && preview.baselineKnown &&
-                     o.equivalent(value, base);
+    bool pinned            = changed && !previewFailed && preview.pinned(o, value, base);
     bool special   = k == "device" || k == "device-profile" || k == "devices" || k == "copies";
-    const auto x   = right - (special ? std::min(356.f, (right - left) * .45f) + 52 : 254);
+    auto modes             = o.numeric() != Option::Numeric::Text ? o.modes() : Strings{};
+    std::erase_if(modes, [&](const string& mode) { return !serverHelp.listed(k, mode); });
+    const bool mixed     = full && !modes.empty();
+    const bool automatic = mixed && std::find(modes.begin(), modes.end(), "auto") != modes.end() &&
+                           info.accepts(k, "auto");
+    const bool placeholder = automatic && (value == "auto" || value.empty());
+    const auto autoLabel   = automatic ? optionText(o, "auto", formats) : string{};
+    const float autoWidth =
+        automatic ? std::max(58.f, std::ceil(textWidth(autoLabel, 13, true)) + 20) : 0;
+    const auto middle = !mixed        ? string{}
+                        : placeholder ? t("Задать…")
+                                      : optionText(o, value, formats);
+    // Keep the menu arrow aligned. Make room on the left for translated modes
+    // and grouped numbers, without pushing the option name off a small window.
+    const float fieldWidth =
+        special ? std::min(356.f, (right - left) * .45f)
+        : mixed ? std::clamp(autoWidth + std::ceil(textWidth(middle, 13, true)) + 52, 202.f, 300.f)
+                : 202.f;
+    const float end = right - 52;
+    const float x   = end - fieldWidth;
     const auto mid = y + height / 2;
     bool over      = mx >= left && mx < right && my >= y && my < y + height && modal.empty() &&
                      menuItems.empty();
@@ -221,15 +385,18 @@ void App::row(const Option& o, bool first, bool last) {
     scene.box(left, y, right - left, height, fill, first || last ? 9 : 0);
     if (first && !last) scene.box(left, y + height - 9, right - left, 9, fill);
     if (last && !first) scene.box(left, y, right - left, 9, fill);
-    if (changed) scene.box(left, y + 11, 3, height - 22, p.accent, 2);
-    auto name = t(displayName(k));
-    scene.text(left + 17, y + (full ? 9 : 8), x - left - 24, name, p.text, 14, true);
+    if (changed || problem)
+        scene.box(left, y + 11, 3, height - 22, problem ? p.warning : p.accent, 2);
+    const auto& name = o.titles.at(language);
+    const auto room  = x - left - 26;
+    float size       = 14;
+    while (size > 12 && textWidth(name, size, true) > room) --size;
+    scene.text(left + 17, y + (full ? 9 : 8), room, fit(name, room, size, true), p.text, size,
+               true);
     auto pretty = [&](string v) {
         if (secret(k)) return v == o.base ? t("Не задано") : string("••••••");
-        if (k == "device-profile") return modeTitle(v);
         if (k == "device") return "GPU " + v;
         if (k == "devices" || k == "copies") return t("Не задано");
-        if (k == "device-profile-path" && v == o.base) return t("Кэш пользователя");
         return optionText(o, v, formats);
     };
     string original = t("По умолчанию");
@@ -244,31 +411,48 @@ void App::row(const Option& o, bool first, bool last) {
             original = utf8(path(preview.inheritedSources.at(k)).filename());
         original += " · " + pretty(base);
     }
+    if (problem) {
+        original = issueText(*issue);
+        pinned   = false;
+    }
+    const bool standardModes = o.addedChoices.empty() && serverHelp.listed(k, "on") &&
+                               serverHelp.listed(k, "off") &&
+                               (o.binary() || serverHelp.listed(k, "auto"));
+    const bool knownSwitch   = standardModes && o.binary() && (base == "on" || base == "off") &&
+                               (value == "on" || value == "off");
+    const bool editLabel =
+        !disabled && (special || (!o.binary() && !o.fixedChoices() && o.kind != "flag"));
     if (full) {
-        scene.text(left + 17, y + 32, x - left - 25, "--" + k, p.muted, 12);
         float shift = pinned ? 116 : 0;
         if (pinned) {
             scene.icon(left + 17, y + 52, CUI_ICON_CHECK, p.link, 13);
             scene.text(left + 36, y + 51, 99, t("Закреплено"), p.link, 12, true);
         }
-        scene.text(left + 17 + shift, y + 51, x - left - 24 - shift, original, p.muted, 12);
-        if (o.kind != "flag") hit(left, y, x - left, height, [this, k] { editor(k); });
+        if (missing)
+            original = t(serverHelp.changedSyntax(k).empty()
+                             ? "Проверьте поддержку параметра в этой версии сервера."
+                             : "Изменился формат параметра");
+        else if (o.kind == "unsupported")
+            original = t("Обновите приложение");
+        else if (noVision)
+            original = t("В этой модели нет модуля обработки изображений.");
+        else if (disabled)
+            original = t("Параметр несовместим с моделью.");
+        scene.text(left + 17 + shift, y + 51, x - left - 24 - shift,
+                   fit(original, x - left - 26 - shift, 12), problem ? p.warning : p.muted, 12);
     } else {
-        static const std::map<string, string> help = {
-            {"device", "На какой видеокарте запустить модель."},
-            {"max-context", "Общий лимит токенов для запроса и ответа."},
-            {"max-concurrency", "Сколько запросов модель обрабатывает параллельно."},
-            {"thinking", "Разрешить модели рассуждать перед ответом."},
-            {"vision", "Принимать изображения вместе с текстом."},
-            {"host", "127.0.0.1 доступен только на этом компьютере."},
-            {"port", "Порт для подключения клиентов к API."}};
-        string desc = t(help.at(k));
-        if (k == "max-context") desc = t("От 1") + " · " + t("максимум зависит от модели");
+        string desc = optionHint(o);
+        if (k == "max-context") desc = optionLimits(o, formats);
         bool unavailable = k == "device" && devices().devices.empty();
         if (unavailable) desc = t(devices().issue);
         bool showDefault = changed || inherited || (over && !unavailable);
         if (pinned) original = t("Закреплено") + "   ·   " + pretty(base);
         if (k == "host" && value != "127.0.0.1") desc = t("Адрес сервера");
+        if (noVision) desc = t("В этой модели нет модуля обработки изображений.");
+        if (problem) {
+            desc        = original;
+            showDefault = false;
+        }
         float room      = x - left - 36;
         float hintWidth = showDefault ? std::min(room * .45f, textWidth(original, 12) + 8) : 0;
         scene.text(left + 17, y + 30, room - hintWidth, fit(desc, room - hintWidth - 4, 12),
@@ -276,22 +460,25 @@ void App::row(const Option& o, bool first, bool last) {
         if (showDefault)
             scene.endText(x - 18 - hintWidth, x - 18, mid - 8, fit(original, hintWidth - 1, 12),
                           p.muted, 12);
-
-        if (o.kind != "flag") hit(left, y, x - left, height, [this, k] { editor(k); });
     }
-    if (k == "config") {
+    if (editLabel) hit(left, y, x - left, height, [this, k] { editor(k, true); }, "edit-" + k);
+    if (missing || o.kind == "unsupported") {
+        const auto label = changed || inherited ? pretty(value) : t("Недоступно");
+        scene.endText(x, right - 54, mid - 8, fit(label, right - x - 56, 13), p.muted, 13);
+    } else if (k == "config") {
         glyphButton(x, mid - 17, 202, CUI_ICON_LAYERS,
                     t("Файлы настроек") + " · " + number(split(get(values, k), '\n').size()),
                     [this] { nav(9); });
     } else if (special)
         gpuSetting(k, mid);
-    else if (o.binary() && (value == "on" || value == "off")) {
+    else if (disabled)
+        scene.endText(right - 248, right - 54, mid - 8, t("Недоступно"), p.muted, 13);
+    else if (knownSwitch) {
         bool on     = value == "on";
-        auto change = [this, k, on] { state.draft.values[k] = on ? "off" : "on"; };
-        toggle(right - 94, mid - 12, on, change);
+        auto change = [this, k, on] { applyOption(state.draft, catalog, k, on ? "off" : "on"); };
+        toggle(right - 94, mid - 12, on, change, k);
         scene.endText(right - 186, right - 106, mid - 8, t(on ? "Вкл." : "Выкл."),
                       on ? p.link : p.muted, 13);
-        hit(right - 186, mid - 18, 90, 36, change);
     } else if (o.kind == "flag") {
         Action toggleFlag = [this, k, changed] {
             auto& args = state.draft.values;
@@ -310,156 +497,265 @@ void App::row(const Option& o, bool first, bool last) {
 
         bool checked = changed || inherited;
         if (inherited) toggleFlag = [this] { nav(9); };
-        scene.box(x, mid - 10, 20, 20, checked ? p.accent : dark() ? 0x48515d : 0xd7dfe9, 5);
+        scene.box(x, mid - 10, 20, 20,
+                  checked           ? p.accent
+                  : system.contrast ? p.text
+                  : dark()          ? 0x48515d
+                                    : 0xd7dfe9,
+                  5);
+        if (!checked && system.contrast) scene.box(x + 2, mid - 8, 16, 16, p.panel, 3);
         if (checked) scene.icon(x + 3, mid - 7, CUI_ICON_CHECK, p.onAccent, 15);
-        scene.text(x + 29, mid - 8, 173,
-                   k == "no-ngram-table" ? t("Отключить при запуске") : "--" + k, p.text, 13);
-        hit(left, y, x + 202 - left, height, toggleFlag, k);
-    } else if (o.kind == "auto|on|off" || o.binary()) {
+        const auto label = k == "no-ngram-table" ? t("Отключить при запуске")
+                           : o.packageOnly()     ? t("Вкл.")
+                           : k == "memory-plan"  ? t("Только расчёт")
+                                                 : "--" + k;
+        scene.text(x + 29, mid - 8, 173, label, p.text, 13);
+        hit(left, y + 2, right - left - 50, height - 4, toggleFlag, k);
+    } else if (standardModes && (o.kind == "auto|on|off" || o.binary())) {
+        // An unknown default is not an explicit auto option. Both alternatives
+        // stay available after the user picks one, until the source changes.
+        const bool three    = !o.binary();
+        const bool selected = o.choiceTitles.contains(value);
+        const auto firstWidth =
+            three ? std::max(64.f, textWidth(pretty("auto"), 13, true) + 18) : 0;
+        const auto sideWidth = (194 - (three ? firstWidth + 2 : 0)) / 2;
         float bx = x + 3;
         scene.box(x, mid - 18, 202, 36, p.well, 7);
         for (string v : {"auto", "on", "off"}) {
-            if (v == "auto" && o.binary()) continue;
+            if (!three && v == "auto") continue;
+            const float width = v == "auto" ? firstWidth : sideWidth;
+            const auto before = targets.size();
             segment(
-                bx, mid - 15, 64, pretty(v), [this, k, v] { state.draft.values[k] = v; },
-                value == v);
-            bx += 66;
+                bx, mid - 15, width, pretty(v),
+                [this, k, v] { applyOption(state.draft, catalog, k, v); }, value == v);
+            if (targets.size() != before) {
+                auto& item     = targets.back();
+                item.id        = k + "=" + v;
+                item.modeGroup = k;
+                item.tabStop   = selected ? value == v : v == (three ? "auto" : "on");
+            }
+            bx += width + 2;
         }
     } else {
         auto limits = optionLimits(o, formats);
-        if (k == "max-context") limits = t("От 1") + " · " + t("максимум зависит от модели");
-        bool hint = !limits.empty() && textWidth(limits, 11) <= 202;
+        bool hint   = !limits.empty() && textWidth(limits, 11) <= fieldWidth;
         float fy  = mid - (hint && full ? 25 : 17);
-        const bool automatic =
-            full && o.kind.find("auto") != string::npos && o.numeric() != Option::Numeric::Text;
-
-        scene.box(x, fy, 202, 34, p.well, 6);
+        scene.box(x, fy, fieldWidth, 34, p.well, 6);
+        const float arrow = end - 34;
+        const float textX = x + autoWidth + 11;
         if (automatic) {
-            scene.box(x, fy, 60, 34, value == "auto" ? p.accent : p.tint, 5);
-            scene.text(x + 10, fy + 8, 47, t("Авто"), value == "auto" ? p.onAccent : p.link, 13,
-                       true);
-            hit(x, fy, 60, 34, [this, k] { state.draft.values[k] = "auto"; });
+            scene.box(x, fy, autoWidth, 34, value == "auto" ? p.accent : p.tint, 5);
+            scene.text(x + 10, fy + 9, autoWidth - 18, autoLabel,
+                       value == "auto" ? p.onAccent : p.link, 13, true);
+            hit(
+                x, fy, autoWidth, 34, [this, k] { state.draft.values[k] = "auto"; },
+                "automatic-" + k, nullptr, value == "auto" ? p.onAccent : p.link);
         }
-        auto offset = automatic ? 70 : 11;
-        auto shown  = value == "auto" && automatic ? t("Своё значение…") : pretty(value);
-        scene.text(x + offset, fy + 9, 176 - offset, fit(shown, 173 - offset, 13, true),
-                   value == "auto" && automatic ? p.muted : p.text, 13, true);
-        if (o.kind.find('|') != string::npos || k == "max-context" || k == "port" || k == "host")
-            scene.icon(x + 180, fy + 10, CUI_ICON_CHEVRON_DOWN, p.muted, 13);
+        if (mixed) {
+            // Keep the menu for presets, a second named mode and reset. The
+            // middle field always opens the number editor in one click.
+            hit(
+                x + autoWidth, fy, arrow - x - autoWidth, 34, [this, k] { editor(k, true); },
+                "custom-" + k);
+            scene.box(arrow, fy + 6, 1, 22, p.edge);
+        }
+        const float space = (mixed ? arrow - 6 : end - 29) - textX;
+        scene.text(textX, fy + 9, space + 2, fit(mixed ? middle : pretty(value), space, 13, true),
+                   placeholder ? p.muted : p.text, 13, true);
+        if (o.fixedChoices() || !modes.empty() || k == "max-context" || k == "max-concurrency" ||
+            k == "draft-tokens" || k == "port" || k == "host")
+            scene.icon(arrow + 12, fy + 10, CUI_ICON_CHEVRON_DOWN, p.muted, 13);
         if (hint && full)
-            scene.endText(x, x + 202, fy + 38, limits, p.muted, 11);
+            scene.endText(x, end, fy + 38, limits, p.muted, 11);
         else if (hint && k != "max-context")
             scene.endText(x + 85, x + 166, fy + 10, limits, p.muted, 11);
+        // The title of a fixed choice opens the translated menu as well.
+        const float start = o.fixedChoices() ? left : mixed ? arrow : x;
         hit(
-            x + (automatic ? 61 : 0), fy, automatic ? 141 : 202, 34,
-            [this, k, x, fy] {
+            start, o.fixedChoices() ? y + 2 : fy, end - start, o.fixedChoices() ? height - 4 : 34,
+            [this, k, end, fy, value] {
                 editor(k);
                 if (k == "config" || choices.empty()) return;
                 auto& option = catalog.options.at(k);
-                Strings items;
-                for (auto& choice : choices) items.push_back(optionText(option, choice, formats));
-                items.push_back(t("Своё значение…"));
+                Strings items, tokens;
+                int selected = -1;
+                for (auto& choice : choices) {
+                    if (option.equivalent(choice, value)) selected = int(items.size());
+                    items.push_back(optionText(option, choice, formats));
+                    tokens.push_back(option.choiceTitles.contains(choice) ? choice : "");
+                }
+                const bool custom = !option.fixedChoices();
+                if (custom) {
+                    if (selected < 0 && !value.empty()) selected = int(items.size());
+                    items.push_back(t("Своё значение…"));
+                }
                 if (state.draft.values.contains(k)) items.push_back(t("Сбросить"));
                 modal.clear();
+                editKey.clear();
+                field.reset();
                 SDL_StopTextInput(window);
-                menu(x - 12, fy + 39, 218, items, [this, k, raw = choices](int i) {
-                    if (size_t(i) == raw.size()) {
-                        editor(k);
-                        return;
-                    }
-                    auto next = state.draft;
-                    if (size_t(i) > raw.size())
-                        next.values.erase(k);
-                    else
-                        next.values[k] = raw.at(i);
-                    next.argv(catalog, true);
-                    state.draft = std::move(next);
-                    editKey.clear();
-                });
+                menu(
+                    end - 214, fy + 39, 218, items,
+                    [this, k, raw = choices, custom](int i) {
+                        if (custom && size_t(i) == raw.size()) {
+                            editor(k, true);
+                            return;
+                        }
+                        if (size_t(i) >= raw.size()) return state.resetOptions({k});
+                        auto next = state.draft;
+                        applyOption(next, catalog, k, raw.at(i));
+                        next.argv(catalog, true);
+                        state.draft = std::move(next);
+                    },
+                    std::move(tokens), selected);
             },
             k);
     }
+    if (full) {
+        // Register help last so it takes precedence over the clickable label.
+        const string flag     = "--" + k;
+        const float flagWidth = textWidth(flag, 12);
+        const float span      = std::min(room, flagWidth + 24);
+        const bool point      = over && hover(left + 10, y + 28, span + 8, 21);
+        const bool showInfo   = over || int(targets.size()) == focus;
+        const auto ink        = point || int(targets.size()) == focus ? p.link : p.muted;
+        scene.text(left + 17, y + 32, room, flag, ink, 12);
+        if (showInfo && flagWidth + 24 <= room)
+            scene.icon(left + 17 + span - 18, y + 32, CUI_ICON_INFO, ink, 13);
+        hit(left + 10, y + 28, span + 8, 21, [this, k] { openReference(k); }, "reference-" + k);
+    }
     if (changed) {
         scene.icon(right - 34, mid - 8, CUI_ICON_ROTATE_CCW, p.link, 16);
-        hit(right - 47, mid - 20, 44, 40, [this, k] { state.draft.values.erase(k); });
+        hit(right - 47, mid - 20, 44, 40, [this, k] { state.resetOptions({k}); }, "reset-" + k);
     }
+    for (size_t i = firstTarget; i < targets.size(); ++i) targets[i].option = true;
     y += height + 1;
 }
 
-void App::options() {
+string App::issueText(const ModelIssue& issue) const {
+    auto message = t(issue.reason);
+    if (issue.limit) message += " " + number(issue.limit);
+    return message;
+}
+
+void App::changesPage(const ProfileChanges& edits) {
     auto& args = state.draft.values;
-    if (page == 1) {
-        if (visible(42)) {
-            button(
-                left, y, 195, t("Задано вручную") + " · " + std::to_string(args.size()),
-                [this] { filterDiff = false; }, !filterDiff);
-            button(
-                left + 201, y, 140, t("Отличаются"), [this] { filterDiff = 1; }, filterDiff == 1);
-            button(
-                left + 347, y, 168, t("Изменено в профиле"), [this] { filterDiff = 2; },
-                filterDiff == 2);
-            button(right - 220, y, 220, t("Сбросить все параметры"), [this] {
-                if (confirm("NInfer-all", t("Сбросить все параметры?"), t("Сбросить")))
-                    state.draft.values.clear();
-            });
-        }
-        y += 50;
-        draftLaunch();
-        const auto& saved = state.profiles.at(state.active);
-        for (auto& [key, v] : args) {
-            auto it = catalog.options.find(key);
-            if (it == catalog.options.end()) {
-                line("--" + key, "?", t("Сбросить"),
-                     [this, key] { state.draft.values.erase(key); });
-                continue;
-            }
-            const auto& opt = it->second;
-            if (!filterDiff ||
-                (filterDiff == 1 && (secret(key) || previewFailed || !preview.baselineKnown ||
-                                     !opt.equivalent(v, get(preview.inherited, key, opt.base)))) ||
-                (filterDiff == 2 &&
-                 (!saved.values.contains(key) || (!secret(key) && saved.values.at(key) != v))))
-                row(opt);
-        }
-        if (filterDiff == 2) {
-            for (auto& [key, v] : saved.values)
-                if (!args.contains(key))
-                    line("--" + key, t("По умолчанию"), t("Отменить правки?"),
-                         [this, key, v] { state.draft.values[key] = v; });
-            if (saved.directory != state.draft.directory)
-                line(t("Рабочая папка"), utf8(state.draft.directory), t("Отменить правки?"),
-                     [this] { state.draft.directory = state.profiles.at(state.active).directory; });
-            if (saved.model != state.draft.model)
-                line(t("Файл модели"), state.draft.model, t("Отменить правки?"),
-                     [this] { changeModel(state.profiles.at(state.active).model); });
-        }
-        heading("Команда запуска");
-        try {
-            const auto command = commandPreview(state, catalog);
-            line(
-                "ninfer-serve", command, t("Скопировать команду"),
-                [command] { SDL_SetClipboardText(command.c_str()); }, false);
-        } catch (const std::exception& e) {
-            line("ninfer-serve", e.what(), t("Эксперт"), [this] {
-                expert = true;
-                nav(0);
-            });
-        }
-        return;
+    draftLaunch();
+    modelIssues        = launchIssues();
+    const bool unknown = previewFailed || !preview.baselineKnown;
+    Strings different;
+    for (const auto& [key, value] : args) {
+        auto it = catalog.options.find(key);
+        if (unknown || it == catalog.options.end() ||
+            !preview.pinned(it->second, value,
+                            get(preview.inherited, key, optionBase(it->second, draftSettings()))))
+            different.push_back(key);
     }
+    const Strings names  = {t("Задано вручную") + " · " + number(args.size()),
+                            t("Отличаются") + " · " + (unknown ? "?" : number(different.size())),
+                            t("Не сохранено") + " · " + number(edits.count())};
+    const bool comparing = filterDiff == 2;
+    const auto action    = t(comparing ? "Вернуть сохранённое" : "Сбросить все параметры");
+    const auto width     = std::ceil(textWidth(action, 13, true)) + 48;
+    float x              = left;
+    for (int i = 0; i < int(names.size()); ++i) {
+        const float span = std::ceil(textWidth(names[i], 13, true)) + 34;
+        button(
+            x, top, span, names[i],
+            [this, i] {
+                filterDiff = i;
+                scroll = destination = 0;
+            },
+            filterDiff == i);
+        targets.back().id = "filter-" + std::to_string(i);
+        x += span + 6;
+    }
+    if (comparing ? edits.count() != 0 : !args.empty()) {
+        if (right - width < x) top += 40;
+        glyphButton(
+            right - width, top, width, CUI_ICON_ROTATE_CCW, action,
+            [this, comparing] {
+                if (comparing) {
+                    if (confirm(profileTitle(state.active), t("Отменить правки?"),
+                                t("Вернуть сохранённое")))
+                        state.revert();
+                } else
+                    reviewReset();
+            },
+            false, true);
+        targets.back().id = comparing ? "revert-profile" : "reset-all";
+    }
+    top += 48;
+    scene.clip(top, bottom);
+    y = top - scroll;
+    if (comparing)
+        compareProfile(edits);
+    else {
+        if (filterDiff == 1 && unknown) {
+            scene.text(left, y + 3, right - left,
+                       t("Не удалось сравнить с файлом настроек. Показаны все параметры профиля."),
+                       p.warning, 13);
+            y += 30;
+        }
+        for (const auto& [key, value] : args) {
+            if (filterDiff == 1 && !std::binary_search(different.begin(), different.end(), key))
+                continue;
+            auto it = catalog.options.find(key);
+            if (it != catalog.options.end())
+                row(it->second);
+            else
+                line("--" + key, "?", t("Сбросить"), [this, key] { state.resetOptions({key}); });
+        }
+    }
+    heading("Команда запуска");
+    try {
+        const auto command = commandPreview(state, catalog);
+        const auto label   = t("Скопировать команду");
+        const auto buttonWidth =
+            std::clamp(textWidth(label, 13, true) + 32, 112.f, (right - left) * .45f);
+        line(
+            "ninfer-serve", fit(command, right - left - buttonWidth - 48, 12), label,
+            [this, command] { copyText(command); }, false);
+    } catch (const std::exception& e) {
+        line("ninfer-serve", failureText(e), t("Эксперт"), [this] {
+            expert = true;
+            nav(0);
+        });
+    }
+}
+
+void App::options(const Display* display) {
+    modelIssues             = launchIssues();
+    auto& args              = state.draft.values;
+    const auto resetSection = t("Сбросить раздел");
+    const auto resetWidth   = textWidth(resetSection, 13, true) + 47;
+    auto sectionReset       = [&](const string& title, const Strings& section, const Strings& shown,
+                                  float pos) {
+        Strings keys, hidden;
+        for (const auto& k : section) {
+            if (!args.contains(k)) continue;
+            if (std::find(shown.begin(), shown.end(), k) == shown.end())
+                hidden.push_back(k);
+            else
+                keys.push_back(k);
+        }
+        if (keys.empty() && hidden.empty()) return;
+        keys.insert(keys.end(), hidden.begin(), hidden.end());
+        auto before = targets.size();
+        glyphButton(
+            right - resetWidth, pos, resetWidth, CUI_ICON_ROTATE_CCW, resetSection,
+            [this, title, keys, hidden] { reviewReset(title, keys, hidden); }, false, true);
+        if (targets.size() != before) {
+            targets.back().id     = "reset-section-" + title;
+            targets.back().option = true;
+        }
+    };
     if (!expert) {
         auto section = [&](string title, const char* glyph, Strings keys) {
             if (visible(40)) {
                 scene.icon(left + 1, y + 12, glyph, p.muted, 16);
                 scene.text(left + 25, y + 11, 300, t(title), p.text, 14, true);
-                if (std::any_of(keys.begin(), keys.end(),
-                                [&](const auto& k) { return args.contains(k); }))
-                    glyphButton(
-                        right - 156, y + 3, 156, CUI_ICON_ROTATE_CCW, t("Сбросить раздел"),
-                        [this, keys] {
-                            for (auto& k : keys) state.draft.values.erase(k);
-                        },
-                        false, true);
+                sectionReset(title, keys, keys, y + 3);
             }
             y += 40;
             for (size_t i = 0; i < keys.size(); ++i)
@@ -478,13 +774,13 @@ void App::options() {
                     nav(1);
                 },
                 false, true);
+            const auto caption = t("Сбросить все параметры");
+            const auto width   = textWidth(caption, 13, true) + 47;
+            const auto before  = targets.size();
             glyphButton(
-                right - 211, y + 9, 211, CUI_ICON_ROTATE_CCW, t("Сбросить все параметры"),
-                [this] {
-                    if (confirm("NInfer-all", t("Сбросить все параметры?"), t("Сбросить")))
-                        state.draft.values.clear();
-                },
-                false, true);
+                right - width, y + 9, width, CUI_ICON_ROTATE_CCW, caption,
+                [this] { reviewReset(); }, false, true);
+            if (targets.size() != before) targets.back().id = "reset-all";
         }
         y += 49;
         return;
@@ -493,7 +789,7 @@ void App::options() {
                                    "expert-direct",   "no-ngram-table", "max-context",
                                    "max-concurrency", "kv-capacity",    "kv-dtype",
                                    "device",          "host",           "port"};
-    static const std::vector<std::pair<string, Strings>> categories = {
+    static const std::vector<std::pair<string, Strings>> standard = {
         {"Частые", {}},
         {"Контекст и KV",
          {"Context length and KV allocation", "KV formats and residency",
@@ -513,25 +809,37 @@ void App::options() {
         {"Таблицы n-грамм", {"N-gram tables"}},
         {"Журнал и лимиты", {"Request logs and response storage", "Continuations and anchors"}},
         {"Загрузка и расчёт", {"Diagnostics", "Calibration"}}};
+    static const auto extended = [] {
+        auto list = standard;
+        list.insert(list.begin() + 1, {"В этой версии", {"Server package"}});
+        return list;
+    }();
+    const auto& categories = serverHelp.hasExtras() ? extended : standard;
+    if (!serverHelp.hasExtras() && group == "В этой версии") group.clear();
+    auto show = [&](const string& key) {
+        return serverHelp.listed(key) || args.contains(key) || preview.sources.contains(key) ||
+               !query.empty();
+    };
+    const auto count =
+        std::count_if(catalog.options.begin(), catalog.options.end(),
+                      [&](const auto& entry) { return serverHelp.listed(entry.first); });
     float start = left;
     scene.box(left, top, right - left - 177, 36, p.well, 7);
     scene.icon(left + 12, top + 9, CUI_ICON_SEARCH, p.muted, 16);
     scene.text(left + 37, top + 9, right - left - 293,
                query.empty() ? t("Поиск параметров") + "   ·   --kv-capacity" : query, p.muted, 14);
-    scene.text(right - 223, top + 10, 45, std::to_string(catalog.options.size()), p.muted, 12);
-    hit(left, top, right - left - 177, 36, [this] {
-        prompt(t("Поиск параметров"), query, "OK", [this] {
-            query  = input;
-            scroll = destination = 0;
-        });
-    });
+    scene.text(right - 223, top + 10, 45, number(count), p.muted, 12);
+    hit(left, top, right - left - 177, 36, [this] { search("Поиск параметров"); }, "option-search");
     glyphButton(right - 165, top, 165, CUI_ICON_PACKAGE, t("Компоненты"), [this] { nav(8); });
     top += 51;
     if (group.empty()) group = categories.front().first;
     float rowHeight = std::min(35.f, (bottom - top) / categories.size());
     std::map<string, Strings> fields;
-    fields[categories.front().first] = common;
+    for (auto& category : categories) fields[category.first] = {};
+    for (const auto& key : common)
+        if (show(key)) fields[categories.front().first].push_back(key);
     for (auto& [key, o] : catalog.options) {
+        if (!show(key)) continue;
         string bucket = categories.back().first;
         for (auto& [label, groups] : categories)
             if (std::find(groups.begin(), groups.end(), o.group) != groups.end()) {
@@ -550,12 +858,12 @@ void App::options() {
             scene.icon(left + 10, py + rowHeight / 2 - 9, CUI_ICON_SLIDERS_HORIZONTAL, p.link, 16);
         int n =
             std::count_if(keys.begin(), keys.end(), [&](auto& key) { return args.contains(key); });
-        scene.text(left + (groups.empty() ? 34 : 10), py + rowHeight / 2 - 10, n ? 137 : 170,
-                   t(title), active ? p.link : p.text, 13, active);
-        if (n) {
-            scene.box(left + 150, py + rowHeight / 2 - 11, 23, 20, p.tint, 6);
-            scene.text(left + 155, py + rowHeight / 2 - 9, 20, std::to_string(n), p.link, 12, true);
-        }
+        const float label = left + (groups.empty() ? 34 : 10);
+        const float edge =
+            n ? countBadge(scene, p, display, left + 173, py + rowHeight / 2 - 11, n) - 6
+              : left + 173;
+        scene.text(label, py + rowHeight / 2 - 10, edge - label,
+                   fit(t(title), edge - label, 13, active), active ? p.link : p.text, 13, active);
         hit(left, py, 181, rowHeight - 1, [this, title] {
             query.clear();
             group  = title;
@@ -566,37 +874,60 @@ void App::options() {
     left += 202;
     scene.clip(top, bottom);
     y         = top - scroll;
-    auto keys = fields.at(group);
-    if (!query.empty()) {
-        keys.clear();
-        for (auto& [k, opt] : catalog.options)
-            if (SDL_strcasestr(("--" + k + " " + displayName(k) + " " + t(displayName(k)) +
-                                (opt.kind == "switch" ? " --no-" + k : ""))
-                                   .c_str(),
-                               query.c_str()))
-                keys.push_back(k);
+    auto results = [&](const string& title, const Strings& keys) {
+        const bool common = title == categories.front().first;
+        if (visible(42)) {
+            const auto heading = t(common ? "Частые настройки" : title) +
+                                 (query.empty() ? "" : " · " + number(keys.size()));
+            const float room   = right - left - (common ? 0 : resetWidth + 8);
+            scene.text(left, y + 8, room, fit(heading, room - 4, 15, true), p.text, 15, true);
+            if (!common) sectionReset(title, fields.at(title), keys, y);
+        }
+        y += 43;
+        if (keys.empty()) {
+            scene.text(left, y + 8, right - left, t("Недоступно"), p.muted, 13);
+            y += 32;
+        }
+        for (size_t i = 0; i < keys.size(); ++i)
+            row(catalog.options.at(keys[i]), i == 0, i + 1 == keys.size());
+    };
+    if (query.empty())
+        results(group, fields.at(group));
+    else {
+        // Search is global. Keep each result with its original section, so
+        // a reset cannot apply to matches from unrelated sections.
+        auto matches = [&](const string& text) {
+            return SDL_strcasestr(text.c_str(), query.c_str()) != nullptr;
+        };
+        std::vector<std::pair<string, Strings>> found;
+        for (const auto& [title, groups] : categories) {
+            if (groups.empty()) continue;
+            Strings keys;
+            bool exact = false;
+            for (const auto& key : fields.at(title)) {
+                const auto& opt = catalog.options.at(key);
+                auto words      = key;
+                std::replace(words.begin(), words.end(), '-', ' ');
+                if (query == "--" + key || (opt.kind == "switch" && query == "--no-" + key)) {
+                    exact = true;
+                    keys.insert(keys.begin(), key);
+                } else if (matches("--" + key) || matches(words) || matches(opt.titles[0]) ||
+                           matches(opt.titles[1]) || matches(opt.titles.at(language)) ||
+                           (opt.kind == "switch" && matches("--no-" + key)))
+                    keys.push_back(key);
+            }
+            if (!keys.empty())
+                found.emplace(exact ? found.begin() : found.end(), title, std::move(keys));
+        }
+        if (found.empty()) heading("Ничего не найдено");
+        for (const auto& [title, keys] : found) results(title, keys);
     }
-    if (visible(42)) {
-        scene.text(left, y + 8, right - left - 155,
-                   query.empty() ? t(group == categories.front().first ? "Частые настройки" : group)
-                                 : query + " · " + std::to_string(keys.size()),
-                   p.text, 15, true);
-        glyphButton(
-            right - 156, y, 156, CUI_ICON_ROTATE_CCW, t("Сбросить раздел"),
-            [this, keys] {
-                for (auto& k : keys) state.draft.values.erase(k);
-            },
-            false, true);
-    }
-    y += 43;
-    for (size_t i = 0; i < keys.size(); ++i)
-        row(catalog.options.at(keys[i]), i == 0, i + 1 == keys.size());
     left = start;
 }
 
-void App::setup() {
+void App::setup(const Display* display) {
     launchModel();
-    options();
+    options(display);
 }
 
 void App::settings(float trim) {
@@ -632,21 +963,28 @@ void App::settings(float trim) {
         state.language = codes.at(i);
         theme();
         state.save();
-        newTray();
+        refreshTray(true);
     });
     y += 12 - trim;
     scene.box(left, y, width, 42, p.well, 6);
-    auto sample = [&](float x, float w, string label, const string& value) {
-        const auto end   = x + w - 12;
-        const auto start = end - textWidth(value, 13) - 6;
-        scene.text(x + 12, y + 13, start - x - 18, fit(label, start - x - 20, 13, true), p.muted,
-                   13, true);
-        scene.endText(start, end, y + 13, value, p.muted);
+    auto sample = [&](float x, float w, const string& label, const string& value) {
+        const auto room       = w - 24;
+        const auto valueWidth = textWidth(value, 13) + 6;
+        // Keep both regional examples aligned, including dates with a weekday.
+        if (w < width || textWidth(label, 13, true) + 8 + valueWidth > room) {
+            scene.text(x + 12, y + 4, room, fit(label, room - 3, 12, true), p.muted, 12, true);
+            scene.text(x + 12, y + 21, room, fit(value, room - 3, 13), p.text, 13);
+            return;
+        }
+        const auto end = x + w - 12;
+        scene.text(x + 12, y + 13, room - valueWidth - 6, label, p.muted, 13, true);
+        scene.endText(end - valueWidth, end, y + 13, value, p.muted);
     };
     auto example = number(12345) + formats.decimal + "67";
     if (formats.numbers == formats.dates) {
         sample(left, width, t("Форматы ОС") + "   ·   " + formats.numbers,
-               example + "   ·   " + formats.example);
+               example + "   ·   " + formats.percent(85) + "   ·   " + formats.example + "   ·   " +
+                   formats.elapsed(34496));
     } else {
         scene.box(left + width / 2, y + 10, 1, 22, p.panel);
         sample(left, width / 2, t("Числа") + " · " + formats.numbers, example);
@@ -689,21 +1027,30 @@ void App::settings(float trim) {
     y += 34;
     separator();
     label("Папка сервера");
+    if (!state.server.empty()) {
+        auto copy = t("Скопировать путь");
+        auto span = textWidth(copy, 13, true) + 18;
+        button(
+            right - span, y - 5, span, copy, [this] { copyText(utf8(state.server)); }, false, true,
+            26);
+    }
     y += 24;
-    auto folder = state.server.empty() ? t("Сервер не настроен") : utf8(state.server);
+    auto folder =
+        state.server.empty() ? t("Сервер не настроен") : fitPath(utf8(state.server), width - 4, 13);
     scene.text(left, y, width, folder, p.muted, 13);
     y += 26;
-    glyphButton(left, y, 237, CUI_ICON_FOLDER_OPEN, t("Подключить из папки…"),
-                [this] { choose(1); });
-    if (state.server.empty())
+    if (!verifying)
+        glyphButton(left, y, 237, CUI_ICON_FOLDER_OPEN, t("Подключить из папки…"),
+                    [this] { choose(1); });
+    if (verifying)
+        scene.text(left, y + 8, width, t("Проверка версии сервера…"), p.link, 13, true);
+    else if (state.server.empty())
         glyphButton(
             left + 247, y, width - 247, CUI_ICON_DOWNLOAD, t("Установить сервер"),
             [this] { nav(3); }, false, true);
     else
-        glyphButton(left + 247, y, width - 247, CUI_ICON_MOVE, t("Перенести сервер…"), [this] {
-            prompt(t("Перенести сервер"), "", t("Перенести сервер"),
-                   [this] { install(path(input), true); });
-        });
+        glyphButton(left + 247, y, width - 247, CUI_ICON_MOVE, t("Перенести сервер…"),
+                    [this] { reviewDestination(true); });
     y += 36;
     separator();
     label("Окно и системный трей");
@@ -757,32 +1104,47 @@ void App::logo(float x, float pos, float height) {
                       i == 2 ? 0x007d72 : 0x2059d7);
 }
 
-void App::about() {
+void App::about(const Display* display) {
     const float span = right - left;
     logo(left, y + 20, 40);
     scene.text(left + 96, y + 8, span - 96, "NInfer-all", p.text, 30, true);
     scene.text(left + 96, y + 50, span - 96, t("Локальный сервер для языковых моделей"), p.muted);
     y += 92;
-    const string tag = release.is_object() ? release.value("tag_name", "") : "";
+    const string tag = release ? release->tag : "";
     const bool newer = newerRelease(version, tag);
-    auto versionRow  = [&](const char* glyph, string title, string hint, string value, Ink color) {
-        float width   = std::min(span * .46f, textWidth(value, 14, true));
-        const float x = right - 20 - width;
+    auto versionRow  = [&](const char* glyph, string title, string hint, const string& value,
+                           Ink color, TextField& row, const char* id) {
+        const float column = span * .46f;
+        const float end    = right - 20;
+        if (row.text() != value) {
+            if (selectedVersion == &row) clearVersion();
+            row.reset(value);
+        }
+        float x = end - 14;
+        if (value.empty()) {
+            scene.endText(end - column, end, y + 17, "—", p.muted, 14, true);
+        } else {
+            x = row.drawLabel(scene, p, display, end - column, y + 17, column,
+                              selectedVersion == &row);
+            if (selectedVersion != &row && hover(x - 6, y + 5, end - x + 14, 42))
+                scene.box(x, y + 36, end - x, 1, p.link);
+            hit(
+                x - 6, y + 5, end - x + 14, 42,
+                [this, &row] {
+                    clearVersion();
+                    selectedVersion = &row;
+                    row.selectAll();
+                },
+                id, &row);
+        }
         scene.icon(left + 20, y + 18, glyph, p.link);
         scene.text(left + 50, y + 17, 176, t(title), p.text, 14, true);
         scene.endText(left + 234, std::min(right - 205, x - 28), y + 18, hint, color, 13, true);
-        if (!value.empty()) {
-            if (value == selectedVersion || hover(x - 6, y + 5, width + 14, 42))
-                scene.box(x - 6, y + 10, width + 12, 31, p.tint, 5);
-            scene.endText(x, right - 20, y + 17, value, p.text, 14, true);
-            hit(
-                x - 6, y + 5, width + 14, 42, [this, value] { selectedVersion = value; },
-                "version");
-        }
         y += 52;
     };
     scene.box(left, y, span, 156, p.panel, 9);
-    versionRow(CUI_ICON_MONITOR, "Лаунчер", "", DESKTOP_VERSION, p.muted);
+    versionRow(CUI_ICON_MONITOR, "Лаунчер", "", launcher.build.version, p.muted, launcherVersion,
+               "version");
     scene.box(left + 18, y, span - 36, 1, p.back);
     string build = server.sample.version.empty() ? version : server.sample.version;
     if (build.starts_with("ninfer-serve ")) build.erase(0, 13);
@@ -790,15 +1152,17 @@ void App::about() {
     versionRow(CUI_ICON_SERVER, "Сервер",
                t(live                                               ? "Запущен"
                  : server.active() || server.exitStatus.value_or(0) ? server.status()
+                 : verifying                                        ? "Проверка…"
                  : version.empty()                                  ? "Сервер не настроен"
                                                                     : "Остановлен"),
-               build.empty() ? "—" : build, live ? p.green : p.muted);
+               build, live ? p.green : p.muted, serverVersion, "server-version");
     const bool over = hover(left, y, span, 52);
     scene.box(left, y, span, 52, over ? p.raised : p.tint, 8);
     scene.box(left, y, span, 8, over ? p.raised : p.tint);
     scene.icon(left + 20, y + 18, CUI_ICON_DOWNLOAD, p.link);
     scene.text(left + 50, y + 17, span - 310,
                prepared          ? t("Готово к установке")
+               : verifying       ? t("Проверка версий")
                : newer           ? t("Доступно обновление сервера") + " · " + tag
                : version.empty() ? t("Установить сервер")
                                  : t("Проверка версий"),
@@ -833,7 +1197,8 @@ void App::about() {
                 if (url.empty())
                     openSheet(Sheet::License);
                 else if (!SDL_OpenURL(url.c_str()))
-                    showError(SDL_GetError());
+                    showError(t("Не удалось открыть ссылку. Проверьте браузер по умолчанию.") +
+                              "\n" + url);
             },
             url.empty() ? "license" : url);
         y += 52;
@@ -855,20 +1220,187 @@ void App::about() {
     y += 18;
 }
 
-void App::start() {
+void App::start(LaunchMode mode) {
+    if (!server.active()) checkRecovery();
+    const bool planning = mode != LaunchMode::Serve;
+    if (planning) {
+        require(!server.active(), t("Сначала остановите сервер"));
+        require(!pending && !prepared && !retry, t("Дождитесь завершения обновления"));
+    }
     require(!installing, t("Установка сервера"));
     require(!calibrator.active(), t("Идёт калибровка GPU"));
     if (server.active()) {
-        server.stop();
-        if (pending) rollback(false);
+        if (verifying) verifying->cancel.request_stop();
+        restoreOnLaunchError = {};
+        server.requestStop();
+        dirty = true;
     } else if (version.empty())
         nav(3);
     else {
         require(!task.valid(), t("Проверка файлов"));
         if (auto key = state.draft.missingKey(); !key.empty()) return editor(key);
         state.draft.validateBundle(catalog, state.root / "models");
-        server.start(state.server, catalog, state.draft, state.active);
+        if (serverHelp.hasOmissions()) {
+            auto values = state.draft.resolve(catalog).effective.values;
+            if (mode == LaunchMode::Estimate) {
+                values["memory-plan"] = "on";
+                values["log-level"]   = "info";
+            }
+            auto note = helpNote(serverHelp, values);
+            if (!note.empty() && !confirm("NInfer-all", profileTitle(state.active) + note,
+                                          t(planning ? "Рассчитать память" : "Запустить сервер")))
+                return;
+        }
+        if (!planning) {
+            server.start(state.server, catalog, state.draft, state.active);
+            estimate.reset();
+            return;
+        }
+        const bool inForm = mode == LaunchMode::Estimate;
+        std::optional<Estimate> inputs;
+        if (inForm) {
+            nextPreview           = 0;
+            const auto& selection = draftLaunch();
+            inputs                = Estimate{previewSource, selection, state.server, version, {}};
+            auto watch            = [&](const fs::path& file) {
+                inputs->files.emplace(file, Estimate::stamp(file));
+            };
+            watch(executable(state.server));
+            watch(path(selection.model));
+            for (const auto& part : selection.bindings(catalog, state.root / "models"))
+                watch(path(part.file));
+            for (const auto& file : split(get(state.draft.values, "config"), '\n'))
+                watch(state.draft.directory / path(file));
+        }
+        planner.start(state.server, catalog, state.draft, state.active, mode);
+        estimate         = std::move(inputs);
+        nextInputCheck   = 0;
+        planModel        = utf8(path(planner.effective.model).filename());
+        planStarted      = std::time(nullptr);
+        const auto level = get(planner.network, "log-level", "info");
+        quietPlan        = level != "info" && level != "trace" && level != "debug";
+        planSummary      = {};
+        showPlanLog      = false;
+        notice.clear();
+        if (!inForm) diagnosticsTab(Tab::Log);
     }
+}
+
+void App::requestStart(LaunchMode mode) {
+    try {
+        if (!server.active() || mode != LaunchMode::Serve) return start(mode);
+        require(!verifying, t("Проверка версии сервера…"));
+        require(!server.launching() && !server.cancelling(), t("Дождитесь готовности сервера."));
+        require(!task.valid(), t("Проверка файлов"));
+        if (auto key = state.draft.missingKey(); !key.empty()) return editor(key);
+        useVersion(version);
+        state.draft.validateBundle(catalog, state.root / "models");
+        auto next = state.draft.resolve(catalog).effective.absolute(catalog);
+        require(!next.values.contains("memory-plan"), t("Сначала остановите сервер"));
+        server.models.check(next);
+        server.checkListeners(next.values);
+        require(!pending, t("Дождитесь готовности сервера."));
+        if (!confirm("NInfer-all",
+                     t("Активные запросы прервутся.") + "\n" + profileTitle(state.active) +
+                         helpNote(serverHelp, next.values),
+                     t("Остановить и перезапустить")))
+            return;
+        Action restore = [this, before = server.launch, name = server.name] {
+            server.start(state.server, catalog, before, name);
+        };
+        // The user can keep editing while the old process releases its ports.
+        // Launch exactly the selection that the user approved.
+        afterStop = [this, profile = state.draft, name = state.active,
+                     restore = std::move(restore)]() mutable {
+            try {
+                profile.validateBundle(catalog, state.root / "models");
+                server.start(state.server, catalog, profile, name);
+                estimate.reset();
+            } catch (...) {
+                restore();
+                throw;
+            }
+            restoreOnLaunchError = std::move(restore);
+        };
+        server.requestStop();
+        dirty = true;
+    } catch (const ListenError& error) {
+        editor(error.key);
+        if (!error.port.empty()) field.reset(error.port, true);
+        if (error.code == ListenError::SamePort && !state.draft.values.contains(error.key))
+            field.reset("");
+        rejectedValue = field.text();
+        editWarning   = error.code;
+    }
+}
+
+void App::commandButton(float x, float y) {
+    glyphButton(x, y, 181, CUI_ICON_TERMINAL, t("Команда запуска"), [this] {
+        prompt("Команда запуска", commandPreview(state, catalog), "Копировать",
+               [this] { copyText(field.text()); });
+    });
+}
+
+void App::memoryDock(float base) {
+    const bool running     = planner.active();
+    const bool unsupported = !running && modelInfo().actionModel;
+    float edge             = right;
+    auto action            = [&](const char* glyph, const string& title, string id, Action click,
+                                 bool primary) {
+        const float width = textWidth(title, 13, true) + 52;
+        glyphButton(edge - width, base + 16, width, glyph, title, std::move(click), primary);
+        targets.back().id = std::move(id);
+        edge -= width + 12;
+    };
+    if (running) {
+        if (!planner.cancelling())
+            action(
+                CUI_ICON_X, t(planner.launching() ? "Отменить запуск" : "Остановить"), "stop-plan",
+                [this] {
+                    if (planner.active() &&
+                        confirm("NInfer-all", t("Остановить расчёт памяти?"), t("Остановить"))) {
+                        planner.requestStop();
+                    }
+                },
+                false);
+        if (page != 4 || tab != Tab::Log)
+            action(
+                CUI_ICON_FILE_TEXT, t("Журнал"), "show-plan", [this] { diagnosticsTab(Tab::Log); },
+                false);
+    } else {
+        const auto key = state.draft.missingKey();
+        if (!unsupported)
+            action(
+                key.empty() ? CUI_ICON_CPU : CUI_ICON_KEY_ROUND,
+                t(key.empty()        ? "Рассчитать память"
+                  : key == "api-key" ? "Ввести ключ"
+                                     : "Ввести токен"),
+                "start-plan", [this] { requestStart(LaunchMode::MemoryPlan); }, true);
+        const bool inherited =
+            preview.inherited.contains("memory-plan") || preview.sources.contains("memory-plan");
+        action(
+            CUI_ICON_SLIDERS_HORIZONTAL, t(inherited ? "Файлы настроек" : "К запуску сервера"),
+            "leave-plan",
+            [this, inherited] {
+                if (inherited) return nav(9);
+                state.draft.values.erase("memory-plan");
+                nav(0);
+            },
+            false);
+        if (edge - left >= 538) {
+            commandButton(edge - 181, base + 16);
+            edge -= 193;
+        }
+    }
+    const auto room = edge - left - 56;
+    scene.box(left, base + 15, 38, 38, p.tint, 12);
+    scene.icon(left + 9, base + 24, running ? CUI_ICON_CLOCK : CUI_ICON_CPU, p.link, 20);
+    const auto title  = running ? planStatus() : t("Расчёт памяти");
+    const auto detail = running       ? planModel
+                        : unsupported ? t("Для Dexter расчёт памяти недоступен.")
+                                      : t("Без запуска сервера и открытия порта");
+    scene.text(left + 49, base + 13, room, fit(title, room, 15, true), p.text, 15, true);
+    scene.text(left + 49, base + 36, room, fit(detail, room, 13), p.muted, 13);
 }
 
 void App::dock() {
@@ -877,32 +1409,90 @@ void App::dock() {
     float base  = bottom + 8;
 
     scene.box(side, base, w - side, h - base, p.panel);
-    auto color = active ? (s.healthy() ? p.green : p.warning) : p.muted;
+    if (verifying && !active) {
+        const auto room = right - left - 56;
+        scene.box(left, base + 15, 38, 38, p.tint, 12);
+        scene.icon(left + 9, base + 24, CUI_ICON_CLOCK, p.link, 20);
+        scene.text(left + 49, base + 13, room, t("Проверка версии сервера…"), p.link, 15, true);
+        scene.text(left + 49, base + 36, room, fitPath(utf8(verifying->folder), room, 13), p.muted,
+                   13);
+        return;
+    }
+    if (installing) {
+        const auto room = right - left - 56 - (page == 3 ? 0 : 205);
+        scene.box(left, base + 15, 38, 38, p.tint, 12);
+        scene.icon(left + 9, base + 24, CUI_ICON_PACKAGE, p.link, 20);
+        auto title  = t(job.cancel ? "Отмена операции…" : "Установка сервера");
+        auto detail = t(interrupted ? "Перезапуск с прежними настройками"
+                                    : "После установки запустите сервер вручную.");
+        scene.text(left + 49, base + 13, room, fit(title, room, 15, true), p.text, 15, true);
+        scene.text(left + 49, base + 36, room, fit(detail, room, 13), p.muted, 13);
+        if (page != 3) {
+            glyphButton(right - 189, base + 16, 189, CUI_ICON_DOWNLOAD, t("Обновления"),
+                        [this] { nav(3); });
+            targets.back().id = "installation-progress";
+        }
+        return;
+    }
+    if (!active && !pending && Replacement::unfinished(state)) {
+        auto action = t("Повторить проверку");
+        auto width  = textWidth(action, 13, true) + 60;
+        auto room   = right - left - 65 - width;
+        scene.icon(left + 8, base + 23, CUI_ICON_TRIANGLE_ALERT, p.warning, 21);
+        scene.text(left + 49, base + 13, room, t("Обновление прервано"), p.text, 15, true);
+        scene.text(left + 49, base + 36, room, t("Сервер остановлен"), p.muted, 13);
+        glyphButton(
+            right - width, base + 16, width, CUI_ICON_REFRESH_CW, action,
+            [this] { rollback(false); }, true);
+        targets.back().id = "recover-update";
+        return;
+    }
+    const bool planning = draftSettings().contains("memory-plan");
+    if (planner.active() || (planning && !active && !version.empty())) return memoryDock(base);
+    const bool waiting = s.phase == Sample::Phase::Starting || s.phase == Sample::Phase::Loading;
+    auto color         = !active ? p.muted : waiting ? p.link : s.healthy() ? p.green : p.warning;
     scene.box(left, base + 15, 38, 38, active ? p.tint : p.well, 12);
     if (active)
-        scene.icon(left + 9, base + 24, CUI_ICON_ACTIVITY, color, 20);
+        scene.icon(left + 9, base + 24, waiting ? CUI_ICON_CLOCK : CUI_ICON_ACTIVITY, color, 20);
     else
         scene.box(left + 13, base + 28, 12, 12, p.muted, 2);
-    const bool wide = right - left > 845 && (page != 0 || expert) && page != 3;
-    scene.text(left + 49, base + 13, right - left - 432,
-               t(!active && version.empty() ? "Сервер не настроен" : server.status()),
+    const bool monitoring = active && onMonitor(*this);
+    const bool restart =
+        active && !verifying && !server.launching() && !server.cancelling() && !planning &&
+        (state.draft.changes(catalog, server.launch, Profile::Compare::Running).count() ||
+         (state.draft.values.contains("config") &&
+          (previewFailed || draftLaunch().changes(catalog, server.effective).count())));
+    const bool wide =
+        right - left > (monitoring && restart ? 920 : 845) && (page != 0 || expert) && page != 3;
+    // The full monitor already shows the readings. Its footer keeps the process
+    // controls available even when scrolling through several devices.
+    float controls = active ? 325 : 189;
+    if (monitoring) controls = restart ? 390 : 189;
+    float commandLeft = right - controls - 193;
+    const auto room   = (wide ? commandLeft : right - controls) - left - 64;
+    auto status = afterStop ? t("Перезапуск сервера…")
+                  : monitoring && s.healthy()
+                      ? "PID " + std::to_string(server.pid())
+                      : t(!active && version.empty() ? "Сервер не настроен" : server.status());
+    scene.text(left + 49, base + 13, room, fit(status, room, 15, true),
                active                          ? color
                : server.exitStatus.value_or(0) ? p.warning
                                                : p.text,
                15, true);
-    if (active && right - left > 934) {
+    const auto statusWidth = textWidth(status, 15, true);
+    if (active && room > statusWidth + 114) {
         auto seconds = (SDL_GetTicks() - server.started) / 1000;
-        auto time    = [](uint64_t t) { return (t < 10 ? "0" : "") + std::to_string(t); };
-        scene.text(left + 240, base + 14, 122,
-                   time(seconds / 3600) + ":" + time(seconds / 60 % 60) + ":" + time(seconds % 60),
-                   p.muted, 13, true);
+        auto elapsed   = formats.elapsed(seconds);
+        auto available = room - statusWidth - 16;
+        if (textWidth(elapsed, 13, true) <= available)
+            scene.text(left + 65 + statusWidth, base + 14, available, elapsed, p.muted, 13, true);
     }
     auto address     = listener(network());
-    const float room = right - left - (wide ? 572 : 383);
     auto api         = t("Адреса API");
     float target     = std::min(room * .45f, textWidth(api, 13, true) + 28);
     auto bind        = address.empty() ? t("Неверный адрес") : address;
-    if (active && textWidth(bind + "   ·   " + profileTitle(server.name), 13) < room - target - 8)
+    if (active && !monitoring &&
+        textWidth(bind + "   ·   " + profileTitle(server.name), 13) < room - target - 8)
         bind += "   ·   " + profileTitle(server.name);
     bind = fit(bind, room - target - 8, 13);
     scene.text(left + 49, base + 36, room - target, bind, p.muted, 13);
@@ -912,12 +1502,21 @@ void App::dock() {
     hit(
         apiX - 4, base + 31, target + 6, 30, [this] { diagnosticsTab(Tab::Clients); },
         "api-addresses");
-    if (active) {
-        scene.box(right - 189, base + 16, 189, 36, dark() ? 0x493438 : 0xf9e4e6, 7);
-        auto red = dark() ? 0xff9a9b : 0xaf2833;
+    if (server.cancelling()) {
+        if (server.pid())
+            scene.endText(right - 189, right - 12, base + 25, "PID " + std::to_string(server.pid()),
+                          p.muted, 13);
+    } else if (active) {
+        scene.box(right - 189, base + 16, 189, 36,
+                  system.contrast ? p.button
+                  : dark()        ? 0x493438
+                                  : 0xf9e4e6,
+                  7);
+        auto red = system.contrast ? p.buttonText : dark() ? 0xff9a9b : 0xaf2833;
         scene.box(right - 175, base + 29, 10, 10, red, 2);
-        scene.text(right - 155, base + 25, 150, t("Остановить сервер"), red, 13, true);
-        hit(right - 189, base + 16, 189, 36, [this] { start(); });
+        auto action = t(server.launching() ? "Отменить запуск" : "Остановить сервер");
+        scene.text(right - 155, base + 25, 150, fit(action, 150, 13, true), red, 13, true);
+        hit(right - 189, base + 16, 189, 36, [this] { start(); }, "stop-server");
     } else if (page == 3 && version.empty()) {
         glyphButton(right - 205, base + 16, 205, CUI_ICON_SLIDERS_HORIZONTAL,
                     t("К настройкам запуска"), [this] { nav(0); }, false, true);
@@ -925,43 +1524,42 @@ void App::dock() {
         glyphButton(
             right - 189, base + 16, 189, CUI_ICON_KEY_ROUND,
             t(key == "api-key" ? "Ввести ключ" : "Ввести токен"), [this] { start(); }, true);
-    } else
+    } else {
         glyphButton(
             right - 189, base + 16, 189, version.empty() ? CUI_ICON_DOWNLOAD : CUI_ICON_PLAY,
-            t(version.empty() ? "Установить сервер" : "Запустить сервер"), [this] { start(); },
-            true);
-    if (active)
+            t(version.empty() ? "Установить сервер" : "Запустить сервер"),
+            [this] { requestStart(); }, true);
+        targets.back().id = version.empty() ? "install-server" : "start-server";
+    }
+    if (active && !monitoring)
         glyphButton(right - 325, base + 16, 124, CUI_ICON_ACTIVITY, t("Монитор"),
                     [this] { diagnosticsTab(Tab::Monitor); });
-    if (wide)
-        glyphButton(right - (active ? 518 : 382), base + 16, 181, CUI_ICON_TERMINAL,
-                    t("Команда запуска"), [this] {
-                        prompt(t("Команда запуска"), commandPreview(state, catalog),
-                               t("Копировать"), [this] {
-                                   SDL_SetClipboardText(input.c_str());
-                                   toast(t("Скопировано"));
-                               });
-                    });
-    if (active) {
-        float width = (right - left - 63) / 4;
-        auto bar    = [&](int i, string label, int count, int limit, Ink color) {
-            auto x               = left + i * (width + 21);
-            const string reading = count < 0
-                                       ? "—"
-                                       : number(count) + (limit == 100 && i == 1 && !s.gpus.empty()
-                                                              ? " %"
-                                                              : " / " + number(limit));
-            auto available       = width - textWidth(reading, 13, true) - 8;
+    if (wide) commandButton(commandLeft, base + 16);
+    const float width = (right - left - 63) / 4;
+    if (active && !monitoring) {
+        // Keep the columns still across samples. At narrow widths the percentage
+        // needs less room than the memory counts and the translated speed.
+        const auto speedWidth  = std::max(width, 192.f);
+        const auto memoryWidth = s.gpus.empty() ? 2 * width - speedWidth : std::max(width, 203.f);
+        const auto loadWidth   = 3 * width - memoryWidth - speedWidth;
+        float x                = left;
+        auto bar               = [&](float span, string label, int count, int limit, Ink color,
+                                     bool utilization = false) {
+            const string reading = count < 0     ? "—"
+                                   : utilization ? formats.percent(count)
+                                                 : number(count) + " / " + number(limit);
+            auto available       = span - textWidth(reading, 13, true) - 8;
             scene.text(x, base + 73, available, label, p.muted, 13);
-            scene.endText(x, x + width, base + 73, reading, p.text, 13, true);
-            scene.box(x, base + 100, width, 6, p.well, 3);
+            scene.endText(x, x + span, base + 73, reading, p.text, 13, true);
+            scene.box(x, base + 100, span, 6, p.well, 3);
             if (limit > 0 && count > 0)
-                scene.box(x, base + 100, width * std::min(1.f, float(count) / limit), 6, color, 3);
-            if (i == 0 && limit > 1 && limit <= 24)
-                for (int j = 1; j < limit; j++)
-                    scene.box(x + width * j / limit - 1, base + 99, 2, 8, p.panel);
+                scene.box(x, base + 100, span * std::min(1.f, float(count) / limit), 6, color, 3);
+            x += span + 21;
         };
-        bar(0, t("Занято мест"), s.running, s.capacity, p.accent);
+        bar(width, t("Занято мест"), s.running, s.capacity, p.accent);
+        if (s.capacity > 1 && s.capacity <= 24)
+            for (int j = 1; j < s.capacity; j++)
+                scene.box(left + width * j / s.capacity - 1, base + 99, 2, 8, p.panel);
         double used = 0, total = 0;
         for (auto& [id, gpu] : s.gpus)
             if (gpu.used >= 0 && gpu.total > 0) {
@@ -969,48 +1567,41 @@ void App::dock() {
                 total += gpu.total;
             }
         if (!s.gpus.empty())
-            bar(1, "GPU " + s.gpus.begin()->first, int(s.gpus.begin()->second.utilization), 100,
-                p.green);
+            bar(loadWidth, "GPU " + s.gpus.begin()->first, int(s.gpus.begin()->second.utilization),
+                100, p.green, true);
         else
-            bar(1, t("Очередь"), s.running < 0 ? -1 : s.waiting, s.queue, p.green);
-        bar(2, "VRAM · MiB", total ? int(used / 1048576) : -1, int(total / 1048576), p.link);
-        auto rate = s.rate < 0 ? "—" : number(uint64_t(std::round(s.rate))) + " tok/s";
-        scene.text(right - width, base + 73, width - textWidth(rate, 13, true) - 8, t("Генерация"),
-                   p.muted, 13);
-        scene.endText(right - width, right, base + 73, rate, p.text, 13, true);
-        if (server.launch != state.draft ||
-            (state.draft.values.contains("config") &&
-             (previewFailed || draftLaunch().saved() != server.effective.saved())))
-            button(
-                left + 3 * (width + 21), base + 93, width, t("Нужен перезапуск"),
-                [this] {
-                    require(!task.valid(), t("Проверка файлов"));
-                    if (auto key = state.draft.missingKey(); !key.empty()) return editor(key);
-                    state.draft.validateBundle(catalog, state.root / "models");
-                    state.draft.resolve(catalog);
-                    require(!pending, "Waiting for server readiness");
-                    if (!confirm("NInfer-all",
-                                 t("Активные запросы прервутся.") + "\n" +
-                                     profileTitle(state.active),
-                                 t("Остановить и перезапустить")))
-                        return;
-                    auto before = server.launch;
-                    auto name   = server.name;
-                    server.stop();
-                    try {
-                        start();
-                    } catch (...) {
-                        server.start(state.server, catalog, before, name);
-                        throw;
-                    }
-                },
-                false, true, 26);
+            bar(loadWidth, t("Очередь"), s.running < 0 ? -1 : s.waiting, s.queue, p.green);
+        bar(memoryWidth, "VRAM · " + t("МиБ"), total ? int(used / 1048576) : -1,
+            int(total / 1048576), p.link);
+        auto rate      = tokenRate(s.rate);
+        auto available = speedWidth - textWidth(rate, 13, true) - 8;
+        scene.text(x, base + 73, available, fit(t("Генерация"), available, 13), p.muted, 13);
+        scene.endText(x, right, base + 73, rate, p.text, 13, true);
     }
+    if (active && planning && !monitoring) {
+        auto hint = t("Для расчёта сначала остановите сервер.");
+        scene.endText(left, right, base + 115, hint, p.warning, 12, true);
+    }
+    if (restart)
+        button(
+            monitoring ? right - controls : right - width, base + (monitoring ? 16 : 93),
+            monitoring ? 189 : width, t("Нужен перезапуск"), [this] { requestStart(); }, false,
+            !monitoring, monitoring ? 36 : 26);
 }
 
-void App::render(float width, float height) {
+void App::render(float width, float height, const Display* display) {
+    if (w != width || h != height) {
+        // A popup can flip sides and reuse the pressed row for a different item.
+        if (!menuItems.empty()) pressed = -1;
+        dragging = false;
+    }
     w = width;
     h = height;
+    // A new override can insert a reset action before the focused control,
+    // or remove that row from Changes. Never move Space to another setting.
+    string keepFocus;
+    if (focus >= 0 && focus < int(targets.size()) && targets[focus].option)
+        keepFocus = targets[focus].id;
     targets.clear();
     scene  = {};
     scene.japanese = interfaceLanguage() == "ja";
@@ -1018,7 +1609,8 @@ void App::render(float width, float height) {
     left   = side + 38;
     right  = w - 38;
     top    = 81;
-    bottom = h - (server.active() ? 138 : 80);
+    const bool stats = server.active() && !onMonitor(*this);
+    bottom           = h - (stats ? (draftSettings().contains("memory-plan") ? 150 : 138) : 80);
     scene.box(0, 0, w, h, p.back);
     scene.box(0, 0, side, h, p.side);
     scene.box(side - 1, 0, 1, h, p.edge);
@@ -1032,39 +1624,61 @@ void App::render(float width, float height) {
         int i = index++;
         if (i == 5 || i == 8) continue;
         float pos   = i >= 6 ? h - 106 + (i - 6) * 42 : 72 + i * 41;
-        bool active = page == i || (page == 8 && i == 2) || (page == 9 && i == 0);
+        bool active =
+            page == i || (page == 8 && i == (baseModel.empty() ? 0 : 2)) || (page == 9 && i == 0);
         if (active || (mx >= 10 && mx < side - 10 && my >= pos && my < pos + 38))
             scene.box(10, pos, side - 20, 38, p.tint, 8);
         if (active) scene.box(10, pos + 8, 3, 22, p.accent, 2);
         scene.icon(23, pos + 11, icons[i], active ? p.link : p.muted, 16);
-        scene.text(49, pos + 10, side - 63, t(title), active ? p.link : p.text, 13, active);
-        if (i == 3 && prepared) scene.box(side - 30, pos + 15, 8, 8, p.accent, 4);
-        if (i == 1 && !state.draft.values.empty()) {
-            scene.box(side - 43, pos + 9, 22, 20, p.tint, 6);
-            scene.text(side - 38, pos + 11, 20, std::to_string(state.draft.values.size()), p.link,
-                       12, true);
-        }
+        float edge = side - 14;
+        if (i == 1 && !state.draft.values.empty())
+            edge = countBadge(scene, p, display, side - 20, pos + 9, state.draft.values.size()) - 6;
+        scene.text(49, pos + 10, edge - 49, fit(t(title), edge - 49, 13, active),
+                   active ? p.link : p.text, 13, active);
+        if (i == 3 && cleanupError && !state.replacement.is_null() && !pending)
+            scene.box(side - 30, pos + 15, 8, 8, p.warning, 4);
+        else if (i == 3 && (prepared || !launcher.queued().empty()))
+            scene.box(side - 30, pos + 15, 8, 8, p.accent, 4);
         hit(10, pos, side - 20, 38, [this, i] { nav(i); });
     }
     const bool launch = page == 0 || page == 1;
     auto title        = page == 9 ? t("Файлы настроек") : t(pages.at(page));
-    float titleWidth =
-        launch ? std::min(std::max(204.f, textWidth(title, 21, true) + 25), right - left - 520)
-        : page == 2 || page == 8 ? 211
-                                 : right - left - 218;
-    scene.text(left, launch && state.dirty() ? 11 : 21, titleWidth,
-               fit(title, titleWidth - 12, 21, true), p.text, 21, true);
-    if (launch && state.dirty()) {
-        scene.text(left, 39, titleWidth - 8, t("Правки в профиле"), p.warning, 12);
+    constexpr float launchActions = 417;
+    // Keep the two headers aligned and leave 72 px for the localized default profile name.
+    constexpr float compactProfile = 64 + 72;
+    float titleWidth = launch ? std::min(std::max(204.f, textWidth(title, 21, true) + 25),
+                                         right - left - launchActions - compactProfile)
+                       : page == 2 || page == 8 ? 211
+                                                : right - left - 218;
+    const auto edits = launch ? state.changes(catalog) : ProfileChanges{};
+    scene.text(left, launch ? 11 : 21, titleWidth, fit(title, titleWidth - 12, 21, true), p.text,
+               21, true);
+    if (launch) {
+        const auto count = edits.count();
+        const auto text  = count ? t("Не сохранено") + " · " + number(count) : t("Сохранено");
+        const auto color = count ? p.warning : p.muted;
+        const auto width = std::min(titleWidth - 31, std::ceil(textWidth(text, 12, true)) + 3);
+        scene.text(left, 40, width, fit(text, width, 12, true), color, 12, true);
+        scene.icon(left + width + 3, 41, CUI_ICON_ARROW_RIGHT, color, 13);
+        hit(
+            left, 35, width + 22, 27,
+            [this] {
+                filterDiff = 2;
+                nav(1);
+            },
+            count ? "unsaved" : "saved");
     }
     if (launch || page == 2 || page == 8) {
-        float px = left + titleWidth, pw = std::min(194.f, right - px - (page == 0 ? 417 : 222));
+        auto name     = profileTitle(state.active);
+        auto label    = t("Профиль") + "   " + name;
+        float px      = left + titleWidth;
+        float desired = std::clamp(textWidth(label, 13, true) + 70, 194.f, 340.f);
+        float pw      = std::min(desired, right - px - (page == 0 ? launchActions : 222));
         if (pw > 92) {
             raised(px, 18, pw, 34, p.raised);
             scene.icon(px + 11, 27, CUI_ICON_FILE_TEXT, p.link, 15);
             scene.text(px + 34, 27, pw - 61,
-                       fit((pw > 168 ? t("Профиль") + "   " : "") + profileTitle(state.active),
-                           pw - 64, 13, true),
+                       fit(textWidth(label, 13, true) <= pw - 64 ? label : name, pw - 64, 13, true),
                        p.text, 13, true);
             scene.icon(px + pw - 22, 28, CUI_ICON_CHEVRON_DOWN, p.text, 14);
             hit(
@@ -1076,7 +1690,11 @@ void App::render(float width, float height) {
                 "choose-profile");
         }
         if (page == 0) {
-            scene.box(right - 401, 16, 178, 38, dark() ? 0x292f38 : 0xe1e7ee, 8);
+            scene.box(right - 401, 16, 178, 38,
+                      system.contrast ? p.panel
+                      : dark()        ? 0x292f38
+                                      : 0xe1e7ee,
+                      8);
             segment(
                 right - 398, 20, 91, t("Основные"),
                 [this] {
@@ -1136,10 +1754,10 @@ void App::render(float width, float height) {
     scene.clip(top, bottom);
     switch (page) {
     case 0:
-        setup();
+        setup(display);
         break;
     case 1:
-        options();
+        changesPage(edits);
         break;
     case 2:
         catalogView();
@@ -1151,7 +1769,7 @@ void App::render(float width, float height) {
         diagnostic();
         break;
     case 7:
-        about();
+        about(display);
         break;
     case 9:
         layers();
@@ -1165,25 +1783,35 @@ void App::render(float width, float height) {
     max_scroll = std::max(0.f, y + scroll - bottom);
     if (sheet == Sheet::None) scrollbar(w);
     dock();
-    if (sheet != Sheet::None) {
-        scroll = viewScroll;
-        if (sheet == Sheet::Profiles)
-            profiles();
-        else
-            panel();
-    }
-    destination = std::clamp(destination, 0.f, max_scroll);
-    if (scroll > max_scroll + .1f) {
-        scroll = max_scroll;
-        render(width, height);
-        return;
-    }
+    const auto reset = state.resetCount();
+    if (launch && reset) resetUndo(reset);
+    // Status messages belong to the underlying page. Keep them out of the
+    // sheet's scroll area so they cannot cover its last row of controls.
     if (!notice.empty()) {
         raised(left, bottom - 41, right - left, 40, p.raised);
         scene.text(left + 12, bottom - 31, right - left - 24, notice, p.text, 13, true);
     }
-    if (!modal.empty()) dialog();
+    if (sheet != Sheet::None) {
+        scroll = viewScroll;
+        if (sheet == Sheet::Profiles)
+            profiles(display);
+        else
+            panel();
+    }
+    destination = std::clamp(destination, 0.f, max_scroll);
+    bool redraw = scroll > max_scroll + .1f;
+    if (redraw) scroll = max_scroll;
+    if (!modal.empty() && sheet != Sheet::Reference) dialog(display);
     if (!menuItems.empty()) popup();
+    if (!keepFocus.empty() && focus >= 0 &&
+        (focus >= int(targets.size()) || targets[focus].id != keepFocus)) {
+        const auto item = std::find_if(targets.begin(), targets.end(), [&](const Target& t) {
+            return t.option && t.id == keepFocus;
+        });
+        focus           = item == targets.end() ? -1 : int(item - targets.begin());
+        redraw          = true;
+    }
+    if (redraw) return render(width, height, display);
     dirty = false;
 }
 } // namespace desktop

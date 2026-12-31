@@ -9,17 +9,121 @@ string fold(string text) {
     return text;
 }
 
+// Localize the descriptive parts used by the shared catalog. Keep model names,
+// technical identifiers and unknown titles verbatim.
+string catalogName(const App& app, string name, int lang) {
+    auto t     = [&](const string& text) { return translate(app.catalog, lang, text); };
+    auto strip = [&](const string& suffix) {
+        if (name.size() <= suffix.size() || !name.ends_with(suffix)) return false;
+        name.resize(name.size() - suffix.size());
+        return true;
+    };
+    string note;
+    if (strip(" (recommended)"))
+        note = " (" + t("рекомендуем") + ")";
+    else if (strip(" (work in progress)"))
+        note = " (" + t("в разработке") + ")";
+    if (strip(", the official artifact")) return name + " · " + t("официальная версия") + note;
+    if (strip(", mouse control")) return name + " · " + t("управление мышью") + note;
+    auto qualifier = [&](const string& prefix, const string& suffix) -> string {
+        const auto pos = name.rfind(prefix);
+        if (pos == string::npos || pos == 0 || !name.ends_with(suffix)) return {};
+        const auto first = pos + prefix.size();
+        const auto end   = name.size() - suffix.size();
+        if (first >= end) return {};
+        auto value = name.substr(first, end - first);
+        if (value.find_first_of(" ,") != string::npos) return {};
+        return value;
+    };
+    if (auto method = qualifier(", with Vision and ", ""); method.starts_with("DFly")) {
+        strip(", with Vision and " + method);
+        note = " · " + t("Изображения") + " · " + t("Драфтер") + " " + method + note;
+    } else if (auto method = qualifier(", with ", " drafts"); !method.empty()) {
+        note = " · " + t("Драфтер") + " " + method + note;
+        strip(", with " + method + " drafts");
+    }
+    auto bits = qualifier(", ", " bits");
+    if (!bits.empty() && bits.front() != '.' && bits.back() != '.' &&
+        bits.find('.') == bits.rfind('.') &&
+        bits.find_first_not_of("0123456789.") == string::npos) {
+        strip(", " + bits + " bits");
+        if (auto dot = bits.find('.'); dot != string::npos)
+            bits.replace(dot, 1, app.formats.decimal);
+        return name + " · " + bits + " " + t("бит") + note;
+    }
+    return name + note;
+}
+
+// Keep the variant and component descriptions intact in a narrow catalog.
+// Only break between descriptors, never inside a model or drafter name.
+bool catalogTitle(App& app, const string& title, float x, float y, float width, float font) {
+    const string divider = " · ";
+    if (textWidth(title, font, true) > width) {
+        auto at = title.rfind(divider);
+        while (at != string::npos && at) {
+            auto first = title.substr(0, at), last = title.substr(at + divider.size());
+            if (textWidth(first, font, true) <= width && textWidth(last, font, true) <= width) {
+                app.scene.text(x, y - 7, width + 4, first, app.p.text, font, true);
+                app.scene.text(x, y + 12, width + 4, last, app.p.text, font, true);
+                return true;
+            }
+            at = title.rfind(divider, at - 1);
+        }
+    }
+    app.scene.text(x, y, width + 4, fit(title, width, font, true), app.p.text, font, true);
+    return false;
+}
+
 } // namespace
 
-string modelTitle(const Json& item) {
+string App::modelTitle(const Json& item) const {
+    const auto& kind = item.at(1);
     auto name = item.at(9).get<string>();
-    if (auto pos = name.find(", the official artifact"); pos != string::npos) name.resize(pos);
-    if (item[1] == "adapter" || item[1] == "drafter" || item[1] == "table") {
-        for (auto text : {" n-gram table for ", " drafter for ", " for Qwen", " for DeepSeek"})
-            if (auto pos = name.find(text); pos != string::npos) name.resize(pos);
-        if (name.starts_with("Loop adapter ")) name.erase(0, 13);
+    if (kind == "model") return catalogName(*this, name, language);
+    auto before = [&](const string& marker) {
+        auto at = name.find(marker);
+        return at == 0 ? name : name.substr(0, at);
+    };
+    if (kind == "drafter") return before(" drafter for ");
+    if (kind == "adapter") {
+        const string prefix = "Loop adapter ";
+        if (name.starts_with(prefix + "for ") && name.size() > prefix.size() + 4)
+            return name.substr(prefix.size() + 4);
+        if (name.starts_with(prefix + "v") && name.find(" for ") != string::npos)
+            return before(" for ").substr(prefix.size());
+        return before("'s loop adapter for ");
+    }
+    if (kind == "table") {
+        const auto format = name.find(" n-gram table for ") != string::npos
+                                ? before(" n-gram table for ")
+                                : before(" table for ");
+        if (format != name && name.ends_with(" (recommended)"))
+            return format + " (" + t("рекомендуем") + ")";
+        return format;
     }
     return name;
+}
+
+// A transfer can contain only a component. Outside the model card, include
+// its role and the base named by the publisher, even for shared components.
+string App::fileTitle(const Json& item) const {
+    const auto& kind = item.at(1);
+    const auto title = modelTitle(item);
+    if (kind == "model") return title;
+    const auto role = kind == "table"     ? t("Таблица n-грамм")
+                      : kind == "adapter" ? t("Адаптер Loop")
+                      : kind == "drafter" ? t("Драфтер")
+                                          : "LoRA";
+    auto result     = role + " · " + title;
+    const auto& raw = item.at(9).get_ref<const string&>();
+    const auto at   = raw.rfind(" for ");
+    if (kind == "lora" || title == raw || at == string::npos) return result;
+    auto target         = raw.substr(at + 5);
+    const string suffix = " (recommended)";
+    if (target.ends_with(suffix)) target.resize(target.size() - suffix.size());
+    if (target.empty() || target == title) return result;
+    if (auto join = target.find(" and "); join != string::npos) target.replace(join, 5, " / ");
+    return result + " · " + catalogName(*this, target, language);
 }
 
 string fit(string text, float width, float size, bool bold) {
@@ -112,19 +216,67 @@ void App::backToLibrary() {
     scroll = destination = libraryOffset;
 }
 
-void App::progress() {
+string App::progressText(Job::Progress state, bool cancelling) const {
+    if (cancelling) return t("Отмена операции…");
+    using Phase = Job::Progress;
+    if (state.phase == Phase::Extract) return t("Распаковано") + "   ·   " + amount(state.done);
+    if (state.phase == Phase::Transfer && !state.size) return t("Проверка файлов");
+    const auto phase = state.phase == Phase::Verify     ? "Проверка SHA-256"
+                       : state.phase == Phase::Copy     ? "Копирование"
+                       : state.phase == Phase::Assemble ? "Сборка архива"
+                       : state.done < state.size        ? "Скачивание"
+                                                        : "Завершение загрузки";
+    auto detail      = t(phase);
+    if (state.size)
+        detail += "   ·   " + formats.percent(uint64_t(state.fraction() * 100)) + "   ·   " +
+                  amount(state.done) + " / " + amount(state.size);
+    return detail;
+}
+
+string App::cancelText(Job::Progress state) const {
+    using Phase = Job::Progress;
+    return t(state.phase == Phase::Verify     ? "Отменить проверку"
+             : state.phase == Phase::Copy     ? "Отменить копирование"
+             : state.phase == Phase::Assemble ? "Отменить сборку"
+             : state.phase == Phase::Extract  ? "Отменить распаковку"
+             : state.size                     ? "Отменить загрузку"
+                                              : "Отмена");
+}
+
+void App::progress(bool showHint) {
     if (!task.valid()) return;
-    auto total = job.total.load(), done = job.bytes.load();
-    line(status, total ? amount(done) + " / " + amount(total) : t("Проверка файлов"),
-         t(total ? "Отменить загрузку" : "Отмена"), [this] { job.cancel = true; });
-    if (total && visible(5)) {
+    auto frame = job.progress();
+    auto title = status.artifact.is_null() ? t(status.key) : fileTitle(status.artifact);
+    if (!status.name.empty()) title += "   ·   " + status.name;
+    line(title, progressText(frame, job.cancel), cancelText(frame), [this] { job.cancel = true; });
+    if (frame.size && visible(5)) {
         scene.box(left, y, right - left, 4, p.well, 2);
-        scene.box(left, y, (right - left) * std::min(1., double(done) / total), 4, p.accent, 2);
+        scene.box(left, y, (right - left) * frame.fraction(), 4, p.accent, 2);
+    }
+    y += 12;
+    using Phase = Job::Progress;
+    if (!showHint || job.cancel || (!job.total && frame.phase != Phase::Extract)) return;
+    const auto hint = frame.phase == Phase::Extract
+                          ? "После отмены распаковки архив придётся скачать заново."
+                      : frame.phase == Phase::Verify
+                          ? "При отмене скачанные файлы сохранятся. При следующей попытке "
+                            "проверка начнётся заново."
+                      : frame.phase == Phase::Copy
+                          ? "При отмене исходный файл сохранится. Неполная копия будет удалена."
+                      : frame.phase == Phase::Assemble
+                          ? "При отмене скачанные части сохранятся. При следующей попытке архив "
+                            "будет собран заново."
+                          : "Чтобы продолжить, выберите ту же загрузку. Скачанные данные "
+                            "сохранятся после выхода.";
+    for (const auto& text : wrapText(t(hint), right - left - 32, 12, false)) {
+        if (visible(18)) scene.text(left + 16, y, right - left - 32, text, p.muted, 12);
+        y += 18;
     }
     y += 12;
 }
 
 void App::organize(const Args& sources) {
+    checkRecovery();
     require(!server.active(), t("Сначала остановите сервер"));
     if (!confirm(t("Разложить по папкам"),
                  utf8(state.root / "models") + "\n" +
@@ -135,11 +287,11 @@ void App::organize(const Args& sources) {
     for (auto& [key, name] : sources)
         checks[state.root / "models" / path(name)] = state.digests.at(name);
     run(
-        t("Проверка файлов"),
+        {"Проверка файлов", {}},
         [this, checks] {
             for (auto& [file, digest] : checks) {
                 if (job.cancel) break;
-                file_io(1, file, digest);
+                job.verify(file, digest);
             }
             return fs::path{};
         },
@@ -168,12 +320,7 @@ void App::catalogView() {
     scene.text(left + 37, y + 9, sortX - left - 80,
                query.empty() ? t("Название, файл или репозиторий") : query,
                query.empty() ? p.muted : p.text, 14);
-    hit(left, y, sortX - left - 52, 36, [this] {
-        prompt(t("Каталог моделей"), query, "OK", [this] {
-            query  = input;
-            scroll = destination = 0;
-        });
-    });
+    hit(left, y, sortX - left - 52, 36, [this] { search("Найти модель"); }, "model-search");
     if (!query.empty()) {
         scene.icon(sortX - 39, y + 11, CUI_ICON_X, p.muted, 14);
         hit(sortX - 52, y, 40, 36, [this] {
@@ -206,14 +353,27 @@ void App::catalogView() {
                 [this] { check(); });
     y += 49;
     std::vector<const Json*> rows;
-    auto needle = fold(query);
+    auto matches = [&](const Json& item) {
+        if (query.empty()) return true;
+        const auto& key     = item[0].get_ref<const string&>();
+        auto [it, inserted] = searchTitles.try_emplace(key);
+        if (inserted) {
+            const auto& raw = item[9].get_ref<const string&>();
+            auto& text      = it->second;
+            text = raw + " " + item[2].get<string>() + " " + item[4].get<string>() + " " + key +
+                   " " + catalog.links(item).family;
+            // Keep the result set when the user changes language with a filter active.
+            for (int lang = 0; lang < 8; ++lang) {
+                auto title = catalogName(*this, raw, lang);
+                if (title == raw) continue;
+                if (text.find(title) == string::npos) text += "\n" + title;
+            }
+        }
+        return SDL_strcasestr(it->second.c_str(), query.c_str()) != nullptr;
+    };
     for (auto index : catalog.newest) {
         const auto& item = catalog.models[index];
-        if (!needle.empty() &&
-            fold(item[9].get<string>() + " " + item[2].get<string>() + " " + item[4].get<string>() +
-                 " " + item[0].get<string>() + " " + catalog.links(item).family)
-                    .find(needle) == string::npos)
-            continue;
+        if (!matches(item)) continue;
         if (catalogTab == 1 && !stored(item)) continue;
         if (catalogTab == 2 && catalog.links(item).optional.empty()) continue;
         if (catalogTab == 3 && !different(item)) continue;
@@ -240,7 +400,7 @@ void App::catalogView() {
     scene.clip(top, bottom);
     y = top - scroll;
     if (alpha)
-        std::stable_sort(rows.begin(), rows.end(), [](auto* a, auto* b) {
+        std::stable_sort(rows.begin(), rows.end(), [this](auto* a, auto* b) {
             return fold(modelTitle(*a)) < fold(modelTitle(*b));
         });
     // Families follow their newest visible release. Keep the date order inside each family.
@@ -254,7 +414,20 @@ void App::catalogView() {
         std::stable_sort(rows.begin(), rows.end(),
                          [&](auto* a, auto* b) { return rank.at(family(a)) < rank.at(family(b)); });
     }
-    if (rows.empty()) heading(catalogTab == 3 ? "Нет обновлений" : "Модели не найдены");
+    if (catalogTab == 3) {
+        if (visible(28))
+            scene.text(left, y + 3, span,
+                       t("Каталог моделей") + " · " +
+                           (checking.valid() ? t("Проверка версий") + "…"
+                                             : checkLabel(catalogCheck, true)),
+                       p.muted, 13);
+        y += 28;
+    }
+    if (rows.empty() && (catalogTab != 3 || !checking.valid()))
+        heading(catalogTab != 3 || !query.empty() ? "Модели не найдены"
+                : catalogCheck.source == LastCheck::Online
+                    ? "Нет обновлений"
+                    : "В этом каталоге обновлений не найдено");
     std::optional<string> previous;
     for (auto* ptr : rows) {
         if (grouped) {
@@ -334,10 +507,10 @@ void App::catalogView() {
                 for (size_t pos = 0; (pos = label.find("   ·   ", pos)) != string::npos;)
                     label.replace(pos, string("   ·   ").size(), " · ");
             }
-            scene.text(left + 54, y + 15, labelWidth, fit(name, labelWidth - 5, font, true), p.text,
-                       font, true);
-            scene.text(left + 54, y + 42, labelWidth, fit(label, labelWidth - 5, 13),
-                       update ? p.warning : p.muted, 13);
+            const bool twoLines =
+                catalogTitle(*this, name, left + 54, y + 15, labelWidth - 5, font);
+            scene.text(left + 54, y + (twoLines ? 50 : 42), labelWidth,
+                       fit(label, labelWidth - 5, 13), update ? p.warning : p.muted, 13);
             scene.endText(details, details + 119, y + 15,
                           amount(ready ? item[5].get<uint64_t>() : remaining), p.text, 13, true);
             auto caption = t("Состав");
@@ -374,10 +547,10 @@ void App::modelDetails(const Json& model) {
         scene.icon(left + 18, y + 20, CUI_ICON_FOLDER, p.link, 21);
         const auto name = modelTitle(model);
         const auto font = textWidth(name, 18, true) > span - 312 ? 15.f : 18.f;
-        scene.text(left + 52, y + 15, span - 304, fit(name, span - 312, font, true), p.text, font,
-                   true);
-        scene.text(left + 52, y + 48, span - 304, utf8(path("models") / root.file.parent_path()),
-                   p.muted, 13);
+        const bool twoLines = catalogTitle(*this, name, left + 52, y + 15, span - 312, font);
+        scene.text(left + 52, y + (twoLines ? 57 : 48), span - 304,
+                   fitPath(utf8(path("models") / root.file.parent_path()), span - 308, 13), p.muted,
+                   13);
         scene.endText(right - 240, right - 18, y + 14, t("Всего") + "   " + amount(total), p.text,
                       13, true);
         if (!task.valid())
@@ -412,7 +585,7 @@ void App::modelDetails(const Json& model) {
             string label       = kind == "model"     ? t("Модель")
                                  : table             ? t("Таблица n-грамм")
                                  : kind == "drafter" ? t("Драфтер")
-                                 : kind == "adapter" ? "Loop"
+                                 : kind == "adapter" ? t("Адаптер Loop")
                                                      : "LoRA";
             string description = kind == "model" ? part[4].get<string>() : modelTitle(part);
             auto tint          = on && optional ? p.tint : p.panel;
@@ -422,8 +595,11 @@ void App::modelDetails(const Json& model) {
                        : kind == "model" ? CUI_ICON_BOX
                                          : CUI_ICON_LAYERS,
                        on ? p.link : p.muted, 20);
-            scene.text(left + 52, y + 13, span - 330, label + "   ·   " + description, p.text, 14,
-                       true);
+            const auto prefix = label + "   ·   ";
+            const auto room   = span - 334 - textWidth(prefix, 14, true);
+            auto display      = kind == "model" ? fitPath(description, room, 14, true)
+                                                : fit(description, room, 14, true);
+            scene.text(left + 52, y + 13, span - 330, prefix + display, p.text, 14, true);
             string hint = shared ? t("Общий файл") + "   ·   " + t("Совместимых моделей") + " " +
                                        number(node.owners.size())
                                  : t("В папке модели");
@@ -493,7 +669,8 @@ void App::modelDetails(const Json& model) {
         if (expanded) {
             if (visible(38)) {
                 scene.icon(left + 19, y + 8, CUI_ICON_FOLDER_OPEN, p.link, 16);
-                scene.text(left + 52, y + 8, span - 70, utf8(path("models") / node.file), p.link,
+                scene.text(left + 52, y + 8, span - 70,
+                           fitPath(utf8(path("models") / node.file), span - 74, 13, true), p.link,
                            13, true);
             }
             y += 35;

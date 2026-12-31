@@ -160,7 +160,6 @@ ninfer::EngineOptions automatic_long_anchor_engine_options(const char* artifact)
     ninfer::EngineOptions options            = private_long_anchor_engine_options(artifact);
     options.context_cache.device_state_slots = 8;
     options.context_cache.max_long_anchors_per_continuation = 2;
-    options.context_cache.automatic_long_anchors            = true;
     // The scenario's messages are a few dozen tokens; disable the anchor spacing so both
     // interior boundaries are anchored, as the scenario asserts.
     set_anchor_spacing(options.context_cache, 0);
@@ -1506,7 +1505,7 @@ ninfer::EngineOptions automatic_anchor_engine_options(const char* artifact,
                                                       std::uint32_t device_state_slots,
                                                       std::uint32_t host_state_slots,
                                                       std::uint32_t shared_prefixes,
-                                                      bool automatic_anchors) {
+                                                      std::uint32_t capacity) {
     ninfer::EngineOptions options;
     options.artifact_path                        = artifact;
     options.max_context                          = 1024;
@@ -1524,8 +1523,7 @@ ninfer::EngineOptions automatic_anchor_engine_options(const char* artifact,
     options.context_cache.max_shared_prefixes               = shared_prefixes;
     // Every boundary of these short turns joins the grid: no spacing, and room for an anchor at
     // each of the last interior boundaries.
-    options.context_cache.max_long_anchors_per_continuation = 4;
-    options.context_cache.automatic_long_anchors            = automatic_anchors;
+    options.context_cache.max_long_anchors_per_continuation = capacity;
     options.context_cache.long_anchor_min_spacing_tokens    = 0;
     return options;
 }
@@ -1549,9 +1547,8 @@ ninfer::PromptInput automatic_anchor_conversation(const std::vector<std::string>
     return prompt;
 }
 
-// Chat Completions and Anthropic requests carry no PrivateLongAnchor marker; with
-// --auto-long-anchors the Engine places anchors at message boundaries itself. An edit below the rewrite checkpoint must then restore
-// at the anchor under the edit; with automatic anchors off the same edit has no such candidate.
+// Message boundaries allow an edit below the rewrite checkpoint to resume from a
+// private long anchor. A catalog with zero capacity cannot retain that anchor.
 // A second phase interleaves two growing conversations behind one common system prompt on one lane
 // with a one-slot Device state pool and shared prefixes enabled. The automatic anchor after the
 // system message then lands on the structural shared-prefix frontier and aliases its StateImage,
@@ -1574,8 +1571,8 @@ int exercise_automatic_private_anchors(const char* artifact) {
     std::vector<std::string> edited = original;
     edited[3] = "Mount it on the ceiling above the lathe and drop hoses to each machine.";
 
-    const auto edit_reuse = [&](bool automatic_anchors, ninfer::GenerationResult& out) {
-        ninfer::Engine engine(automatic_anchor_engine_options(artifact, 4, 4, 0, automatic_anchors));
+    const auto edit_reuse = [&](std::uint32_t capacity, ninfer::GenerationResult& out) {
+        ninfer::Engine engine(automatic_anchor_engine_options(artifact, 4, 4, 0, capacity));
         const ninfer::GenerationResult first =
             engine.generate(engine.prepare(automatic_anchor_conversation(original)), request);
         if (first.generated_token_ids.size() != 1) { return false; }
@@ -1584,7 +1581,7 @@ int exercise_automatic_private_anchors(const char* artifact) {
     };
     ninfer::GenerationResult anchored;
     ninfer::GenerationResult control;
-    if (!edit_reuse(true, anchored) || !edit_reuse(false, control)) {
+    if (!edit_reuse(4, anchored) || !edit_reuse(0, control)) {
         std::cerr << "automatic-anchor conversation did not generate\n";
         return 1;
     }
@@ -1601,7 +1598,7 @@ int exercise_automatic_private_anchors(const char* artifact) {
         return 1;
     }
 
-    ninfer::Engine engine(automatic_anchor_engine_options(artifact, 1, 4, 4, true));
+    ninfer::Engine engine(automatic_anchor_engine_options(artifact, 1, 4, 4, 4));
     std::string system =
         "You are a careful engineering assistant. Follow the house style: short sentences, units "
         "on every number, and name the assumption behind every estimate.";
@@ -1867,7 +1864,6 @@ int exercise_endpoint_adopts_unaliased_anchor(const char* artifact) {
     options.context_cache.max_private_continuations         = 6;
     options.context_cache.max_shared_prefixes               = 4;
     options.context_cache.max_long_anchors_per_continuation = 2;
-    options.context_cache.automatic_long_anchors            = true;
     ninfer::Engine engine(std::move(options));
 
     ninfer::RequestOptions request;
@@ -1933,7 +1929,18 @@ int exercise_endpoint_adopts_unaliased_anchor(const char* artifact) {
 // saved from: the continuation reuses the restored prefix, and greedy output matches a control
 // Engine that never evicted it token for token. Digest preconditions, corrupt files, and the
 // auto-save spill on involuntary eviction are checked on the same artifact.
-int exercise_slot_persistence(const char* artifact) {
+int exercise_slot_persistence(const char* artifact, bool branching) {
+    auto options = [&](bool auto_save, std::vector<ninfer::SlotAutoSaveEvent>* events,
+                       std::mutex* events_mutex) {
+        auto setup = slot_engine_options(artifact, auto_save, events, events_mutex);
+        if (branching) {
+            setup.context_cache = {};
+            setup.context_cache.mode = ninfer::ContextCacheMode::Hybrid;
+            setup.context_cache.hybrid.session_files = true;
+            setup.context_cache.host_cache_budget_bytes = std::size_t{768} << 20U;
+        }
+        return setup;
+    };
     const std::filesystem::path directory =
         std::filesystem::temp_directory_path() / "ninfer-slot-persistence-test";
     std::filesystem::remove_all(directory);
@@ -1958,7 +1965,7 @@ int exercise_slot_persistence(const char* artifact) {
     // Control: the warm session continues without ever leaving the device.
     std::vector<ninfer::TokenId> control_tokens;
     {
-        ninfer::Engine control(slot_engine_options(artifact, false, nullptr, nullptr));
+        ninfer::Engine control(options(false, nullptr, nullptr));
         const ninfer::GenerationResult reply =
             control.generate(control.prepare(slot_conversation(first)), request);
         const ninfer::GenerationResult next =
@@ -1976,7 +1983,7 @@ int exercise_slot_persistence(const char* artifact) {
     std::uint32_t saved_tokens = 0;
     std::vector<std::string> continued;
     {
-        ninfer::Engine engine(slot_engine_options(artifact, true, &events, &events_mutex));
+        ninfer::Engine engine(options(true, &events, &events_mutex));
         const ninfer::GenerationResult reply =
             engine.generate(engine.prepare(slot_conversation(first)), request);
         if (reply.slot < 0 || reply.session_digest.size() != 16) {
@@ -2032,7 +2039,7 @@ int exercise_slot_persistence(const char* artifact) {
     // Restore the explicit first-turn snapshot into a fresh Engine and continue it.
     const std::string first_file = (directory / "first.bin").string();
     {
-        ninfer::Engine writer(slot_engine_options(artifact, false, nullptr, nullptr));
+        ninfer::Engine writer(options(false, nullptr, nullptr));
         const ninfer::GenerationResult reply =
             writer.generate(writer.prepare(slot_conversation(first)), request);
         const ninfer::SlotSaveResult saved =
@@ -2042,7 +2049,7 @@ int exercise_slot_persistence(const char* artifact) {
             return 1;
         }
     }
-    ninfer::Engine engine(slot_engine_options(artifact, false, nullptr, nullptr));
+    ninfer::Engine engine(options(false, nullptr, nullptr));
     {
         std::ofstream corrupt((directory / "corrupt.bin").string(), std::ios::binary);
         corrupt << "not a snapshot";
@@ -2730,7 +2737,7 @@ int exercise_cancelled_prefill_progress(const char* artifact) {
 
     const auto options = [&](std::uint32_t stride) {
         ninfer::EngineOptions engine_options =
-            automatic_anchor_engine_options(artifact, 4, 4, 0, false);
+            automatic_anchor_engine_options(artifact, 4, 4, 0, 4);
         engine_options.max_context = 8192;
         engine_options.kv_capacity = ninfer::KvCapacityPolicy::explicit_capacity(8192);
         engine_options.context_cache.progress_anchor_tokens = stride;
@@ -4794,7 +4801,6 @@ AnchorArmOutcome run_anchor_arm(const char* artifact, std::uint32_t spacing) {
     options.context_cache.max_private_continuations         = 2;
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 4;
-    options.context_cache.automatic_long_anchors            = true;
     set_anchor_spacing(options.context_cache, spacing);
     ninfer::Engine engine(std::move(options));
 
@@ -4946,7 +4952,8 @@ int run() {
         } else if (scenario == "endpoint-anchor-adoption") {
             result = exercise_endpoint_adopts_unaliased_anchor(artifact);
         } else if (scenario == "slot-persistence") {
-            result = exercise_slot_persistence(artifact);
+            result = exercise_slot_persistence(artifact, false);
+            if (result == 0) { result = exercise_slot_persistence(artifact, true); }
         } else if (scenario == "slot-restore-pressure") {
             result = exercise_slot_restore_pressure(artifact);
         } else if (scenario == "worker-failure-recovery") {

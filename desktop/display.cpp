@@ -11,6 +11,7 @@ const uint8_t* desktop_font(uint8_t, size_t*);
 void* cpu_create(float, float, float, bool);
 const uint32_t* cpu_draw(void*, const Item*, size_t, uint32_t*, uint32_t*);
 void cpu_drop(void*);
+float cpu_advance(const void*, const char*, float, bool);
 int desktop_present(cui_gpu_renderer*, const cui_draw_data*);
 #ifdef __APPLE__
 bool cocoa_pixels(void*, const void*, int, int);
@@ -140,6 +141,17 @@ Display::Display(SDL_Window* win, bool allow_gpu) : window(win) {
     cui_set_renderer(ui, &renderer);
 }
 
+float Display::advance(const std::string& value, float size, bool japanese, bool bold) const {
+    if (gpu && ui) {
+        const auto font = japanese ? (bold ? japaneseBold : japaneseBody)
+                                   : (bold ? CUI_FONT_MEDIUM : CUI_FONT_BODY);
+        return cui_measure_text(ui, font, size, value.c_str(), static_cast<int>(value.size()))
+            .width;
+    }
+    if (usesCpuFont(japanese)) return cpu_advance(cpu, value.c_str(), size, bold);
+    return textWidth(value, size, bold);
+}
+
 void Display::fallback() {
     if (ui) cui_set_renderer(ui, nullptr);
     if (gpu) cui_gpu_destroy(gpu);
@@ -158,7 +170,10 @@ bool Display::present(const Scene& scene, float dpi, const std::string& capture)
     if (!SDL_GetWindowSizeInPixels(window, &w, &h) || w <= 0 || h <= 0 ||
         SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
         return false;
-    if (gpu) {
+    // A tray start can verify the first frame without attaching a buffer to
+    // an unmapped Wayland surface or presenting a hidden swap chain.
+    const bool hidden = SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN;
+    if (gpu && !hidden) {
         linux_window.width  = w;
         linux_window.height = h;
         cui_set_viewport(ui, w / dpi, h / dpi, dpi);
@@ -185,6 +200,11 @@ bool Display::present(const Scene& scene, float dpi, const std::string& capture)
         SDL_Log("CUI unavailable, switching to CPUI");
         fallback();
     }
+#ifdef __linux__
+    // Retry with the latest scene after the compositor releases a frame.
+    // A capture still needs its pixels, even if it cannot be submitted.
+    if (!hidden && capture.empty() && wayland.busy()) return false;
+#endif
     if (!cpu || w != pw || h != ph || scale != dpi || cpuJapanese != scene.japanese) {
         cpu_drop(cpu);
         cpuJapanese = scene.japanese;
@@ -199,6 +219,7 @@ bool Display::present(const Scene& scene, float dpi, const std::string& capture)
     if (width != uint32_t(w) || height != uint32_t(h))
         throw std::runtime_error("CPUI surface size mismatch");
     save(capture, pixels, w, h, SDL_PIXELFORMAT_ARGB8888);
+    if (hidden) return true;
 #ifdef __APPLE__
     return cocoa_pixels(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
                                                SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr),
@@ -207,6 +228,7 @@ bool Display::present(const Scene& scene, float dpi, const std::string& capture)
 #    ifdef __linux__
     if (SDL_GetPointerProperty(SDL_GetWindowProperties(window),
                                SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr)) {
+        if (wayland.busy()) return true;
         if (!wayland.present(window, pixels, w, h))
             throw std::runtime_error("Wayland shm presentation failed");
         return true;

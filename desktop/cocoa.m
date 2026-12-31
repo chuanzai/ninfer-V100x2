@@ -37,6 +37,10 @@ unsigned cocoa_accent(void) {
     }
 }
 
+bool cocoa_contrast(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+}
+
 bool cocoa_motion(void) {
     return !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
@@ -56,6 +60,35 @@ void cocoa_numbers(char* name, char* decimal, char* separator, int* first, int* 
             *first = (int)formatter.groupingSize;
             *next  = (int)formatter.secondaryGroupingSize;
         }
+    }
+}
+
+void cocoa_readings(char* before, char* after, char* time) {
+    @autoreleasepool {
+        NSNumberFormatter* percent = [[NSNumberFormatter alloc] init];
+        percent.locale             = NSLocale.currentLocale;
+        percent.numberStyle        = NSNumberFormatterPercentStyle;
+        [percent.positivePrefix getCString:before maxLength:128 encoding:NSUTF8StringEncoding];
+        [percent.positiveSuffix getCString:after maxLength:128 encoding:NSUTF8StringEncoding];
+        NSDateFormatter* clock = [[NSDateFormatter alloc] init];
+        clock.locale           = NSLocale.currentLocale;
+        clock.timeZone         = [NSTimeZone timeZoneForSecondsFromGMT:0];
+        clock.timeStyle        = NSDateFormatterMediumStyle;
+        NSDate* sample         = [NSDate dateWithTimeIntervalSince1970:9 * 3600 + 34 * 60 + 56];
+        [[clock stringFromDate:sample] getCString:time maxLength:128 encoding:NSUTF8StringEncoding];
+    }
+}
+
+void cocoa_timestamp(double seconds, char* text) {
+    @autoreleasepool {
+        NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
+        formatter.locale           = NSLocale.currentLocale;
+        formatter.dateStyle        = NSDateFormatterShortStyle;
+        formatter.timeStyle        = NSDateFormatterShortStyle;
+        NSDate* date               = [NSDate dateWithTimeIntervalSince1970:seconds];
+        [[formatter stringFromDate:date] getCString:text
+                                          maxLength:256
+                                           encoding:NSUTF8StringEncoding];
     }
 }
 

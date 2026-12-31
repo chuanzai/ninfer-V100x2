@@ -325,17 +325,34 @@ prefix reuses, including from its checkpoints. A snapshot restores only on a ser
 model artifact, weight formats, KV dtype, speculative backend, draft tokens and draft head; DFlash
 servers do not support persistence.
 
-A restore that finds the device's pages or state images held releases the least recently used
+A catalog restore that finds the device's pages or state images held releases the least recently used
 retained sessions and prefixes until its own fits, as a new request would, also while other requests
 run; it is refused only when the running requests leave too little. Files are written to a temporary
 name and renamed, and end with their length and a checksum, which restore verifies before it
 allocates anything. Up to eight threads copy, hash and read a deep session's bytes. A save returns
 once the operating system has the file in its page cache, before the drive does.
 
-Slots belong to the checkpoint catalog: `--slot-save-path` selects it in place of the default hybrid
-prefix cache, and the slot options are refused with `--use-alt-prefix-caching` and
-`--no-prefix-reuse`. They are independent of the disk tier (`--disk-kv-path`), which spills evicted
-conversations on its own, keyed by prompt digest.
+With prefix reuse enabled, the default Qwen3.5 hybrid cache reports one slot per execution
+lane. While a request runs, the slot lists the prompt and reused token counts. When the request
+publishes an endpoint, the slot reports the session digest and its surviving checkpoints.
+The reply includes the slot and digest only for a retained endpoint. A short continuation may
+reuse an earlier checkpoint without publishing one. The slot then has no retained session.
+Reassigning the lane or evicting the endpoint clears the association. Reading the slot neither
+pins cache pages nor counts as a cache hit.
+
+With `--slot-save-path`, the hybrid cache keeps endpoints even for short replies. A file
+contains the session tokens, full blocks once, and the surviving checkpoints with their
+partial pages. Save needs temporary RAM for one file image. Restore shares matching blocks
+and checkpoints. With a host tier, the missing pages must fit there.
+With `--host-cache-mib 0`, the device must have enough pages and snapshot slots.
+The transfer uses temporary RAM for one page or one state image.
+Save reads any device-only pages directly into the file image. Keep the same build, artifact path and
+modification time, adapters and execution settings. Erase removes the slot association and
+its exclusive checkpoints. Other branches can still reuse shared pages.
+
+Use `--use-original-prefix-caching` to read catalog files. The formats are separate.
+Slot files require prefix reuse. The disk tier (`--disk-kv-path`) uses the prompt digest
+to identify evicted conversations.
 
 On every family but the Qwen3.5-core models a slot is one of the Engine's `--max-concurrency`
 sequences, and its session what the sequence holds once no request runs
@@ -369,7 +386,9 @@ A failed restore leaves the slot empty.
 With `--auto-save-evicted`, a session last saved to or restored from a file is written back to that
 file, on a background thread, before an involuntary eviction destroys it, whether a request or
 another session's restore takes its room. Continuing the conversation keeps the binding, so the file
-tracks its newest turn. An explicit erase never writes.
+tracks its newest turn. The hybrid cache follows an exact continuation from a bound
+endpoint, including its last sampled token. Reassigning the lane or evicting its endpoint
+writes the session only if it grew. An explicit erase never writes.
 A spill never replaces a file with a shallower copy of the session than the last save or restore
 recorded, and at most two spills wait for the writer. An explicit save, restore or erase of a file
 supersedes every spill of it still waiting (a restore first writes the waiting spills of the file it

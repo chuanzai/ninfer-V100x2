@@ -2,7 +2,6 @@ use sha2::{Digest, Sha256};
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
 use std::time::Duration;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -28,8 +27,8 @@ impl Resolver for Lookup {
     }
 }
 
-// desktop_io returns zero on success, a TransferError code (process.h),
-// or the original HTTP status for 4xx/5xx.
+// desktop_io returns zero on success, a TransferError (process.h), a
+// ListenError (model.h), or the original HTTP status for 4xx/5xx.
 #[derive(Debug, Clone, Copy)]
 #[repr(u32)]
 enum Fault {
@@ -43,6 +42,10 @@ enum Fault {
     Write = 8,
     Checksum = 9,
     Response = 10,
+    Space = 12,
+    Busy = 21,
+    Denied = 22,
+    Unavailable = 23,
 }
 
 impl std::fmt::Display for Fault {
@@ -54,6 +57,13 @@ impl std::error::Error for Fault {}
 
 fn code(error: &(dyn std::error::Error + 'static)) -> u32 {
     use ureq::Error;
+    let io = match error.downcast_ref::<sevenz_rust2::Error>() {
+        Some(sevenz_rust2::Error::Io(e, _) | sevenz_rust2::Error::MaybeBadPassword(e)) => Some(e),
+        _ => error.downcast_ref::<std::io::Error>(),
+    };
+    if io.is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull) {
+        return Fault::Space as u32;
+    }
     let fault = match error.downcast_ref::<Error>() {
         Some(Error::StatusCode(status)) => return u32::from(*status),
         Some(Error::HostNotFound) => Fault::Dns,
@@ -73,6 +83,59 @@ fn code(error: &(dyn std::error::Error + 'static)) -> u32 {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Callback = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
+
+/// # Safety
+/// Four NUL-terminated inputs stay alive for the call. The reply buffer
+/// holds 4096 bytes plus the terminator. Return an HTTP status or Fault.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn desktop_report_post(
+    url: *const c_char,
+    digest: *const c_char,
+    ticket: *const c_char,
+    data: *const c_char,
+    reply: *mut u8,
+) -> u32 {
+    let run = || -> Result<u32> {
+        let url = unsafe { CStr::from_ptr(url) }.to_str()?;
+        let digest = unsafe { CStr::from_ptr(digest) }.to_str()?;
+        let ticket = unsafe { CStr::from_ptr(ticket) }.to_str()?;
+        let data = unsafe { CStr::from_ptr(data) }.to_bytes();
+        let config = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build();
+        let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), Lookup);
+        let mut request = agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", digest);
+        if !ticket.is_empty() {
+            request = request.header("X-NInfer-Ticket", ticket);
+        }
+        let mut response = request.send(data)?;
+        if response.status().is_redirection() {
+            return Err(Fault::Redirect.into());
+        }
+        let buf = unsafe { std::slice::from_raw_parts_mut(reply, 4097) };
+        let mut reader = response.body_mut().as_reader();
+        let mut used = 0;
+        while used < buf.len() {
+            let count = reader.read(&mut buf[used..]).map_err(ureq::Error::from)?;
+            if count == 0 {
+                break;
+            }
+            used += count;
+        }
+        if used > 4096 || buf[..used].contains(&0) {
+            return Err(Fault::Response.into());
+        }
+        buf[used] = 0;
+        Ok(response.status().as_u16().into())
+    };
+    run().unwrap_or_else(|e| code(e.as_ref()))
+}
 
 fn get(
     url: &str,
@@ -171,23 +234,6 @@ fn get(
     Ok(())
 }
 
-fn unpack(file: &str, dir: &str) -> Result<()> {
-    if file.ends_with(".7z") {
-        sevenz_rust2::decompress_file(file, dir)?;
-    } else {
-        let source = zstd::stream::read::Decoder::new(File::open(file)?)?;
-        let mut archive = tar::Archive::new(source);
-        for entry in archive.entries()? {
-            let mut item = entry?;
-            let ty = item.header().entry_type();
-            if !(ty.is_file() || ty.is_dir()) || !item.unpack_in(Path::new(dir))? {
-                return Err("Unexpected server archive entry".into());
-            }
-        }
-    }
-    Ok(())
-}
-
 /// # Safety
 /// Caller retains all strings and the callback context until this returns.
 /// error points to 512 writable bytes. Operations are synchronous.
@@ -217,15 +263,50 @@ pub unsafe extern "C" fn desktop_io(
             1 => {
                 let mut hash = Sha256::new();
                 let mut file = File::open(a)?;
-                std::io::copy(&mut file, &mut hash)?;
+                // A download can be many GiB. Report each hashed block and
+                // stop before comparing an incomplete hash with the manifest.
+                let mut chunk = vec![0; 1024 * 1024];
+                loop {
+                    let n = match file.read(&mut chunk) {
+                        Ok(0) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        result => result?,
+                    };
+                    hash.update(&chunk[..n]);
+                    if !user.is_null() && !unsafe { writer(user, chunk.as_ptr(), n) } {
+                        return Err("File verification cancelled".into());
+                    }
+                }
                 if format!("{:x}", hash.finalize()) != b.to_ascii_lowercase() {
                     return Err(Fault::Checksum.into());
                 }
                 Ok(())
             }
-            2 => unpack(a, b),
+            // During extraction a non-null pointer carries a staged path.
+            // A null pointer reports the number of uncompressed bytes written.
+            2 => crate::archive::unpack(
+                a,
+                b,
+                |name| unsafe { writer(user, name.as_ptr(), name.len()) },
+                |count| unsafe { writer(user, std::ptr::null(), count) },
+            ),
+            7 => crate::launcher::unpack(a, b),
             3 => {
-                let _socket = std::net::TcpListener::bind(a)?;
+                use std::io::ErrorKind;
+                use std::net::{TcpListener, ToSocketAddrs};
+                let addresses: Vec<_> = a
+                    .to_socket_addrs()
+                    .map_err(|_| Fault::Unavailable)?
+                    .collect();
+                if addresses.is_empty() {
+                    return Err(Fault::Unavailable.into());
+                }
+                let _socket = TcpListener::bind(&addresses[..]).map_err(|e| match e.kind() {
+                    ErrorKind::AddrInUse => Fault::Busy,
+                    ErrorKind::PermissionDenied => Fault::Denied,
+                    ErrorKind::AddrNotAvailable => Fault::Unavailable,
+                    _ => Fault::Other,
+                })?;
                 Ok(())
             }
             _ => Err("Unknown operation".into()),
@@ -236,7 +317,7 @@ pub unsafe extern "C" fn desktop_io(
         let _ = write!(buf, "{e}");
         unsafe { *error.add(511) = 0 };
         let status = code(e.as_ref());
-        // Only downloads write to disk. Other callbacks enforce a response size limit.
+        // Only the download callback returns Write for a local disk error.
         if status == Fault::Write as u32 && op != 4 {
             return Fault::Response as u32;
         }

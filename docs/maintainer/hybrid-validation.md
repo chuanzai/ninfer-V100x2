@@ -76,7 +76,9 @@ Uncalibrated terms keep the index's generic defaults. No separate calibration ru
      own resume point less its prefill from the target: the pass it runs either way is not saved.
      Counting it as saved once made questions that share their first token after a cached state
      wait one token deeper and split the sibling's pass for it. A waiting head stays in the FIFO.
-   - Vision prompts do not coalesce: placeholder tokens are equal for different media.
+   - The sibling must use the same adapter scales and execution settings. Matching placeholder
+     tokens alone cannot identify an image. Compare the item identity and positions, stop before
+     a different or incomplete item and exclude cuts inside its protected range.
    - Every sibling prefill boundary re-arms admission, and the head stops waiting once the sibling
      passes the target, finishes or is cancelled. So a missing snapshot never blocks it for long.
    - Gate: total prefill tokens reduced on the concurrent-shared-prefix trace, with no TTFT
@@ -107,7 +109,7 @@ The test design follows. §13.1 and §13.3 are implemented (`ninfer_prefix_cache
   - a forced constant `lookup_hash` must not produce a false hit;
   - different media digest with the same tokens must miss;
   - tail snapshot matches on exact tail tokens only;
-  - `F ≤ n − 1` is enforced;
+  - a generation hit at `F = n` requires a saved final hidden state;
   - duplicate snapshot publication is a no-op.
 - **Liveness**
   - `live_snapshots_below` stays correct under interleaved publish, evict and subtree deletion;

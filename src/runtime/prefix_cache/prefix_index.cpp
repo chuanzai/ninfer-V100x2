@@ -142,13 +142,13 @@ bool PrefixCacheIndex::tail_matches(const Snapshot& snapshot,
 MatchResult PrefixCacheIndex::match(std::span<const TokenId> tokens,
                                     std::span<const std::uint64_t> block_hashes,
                                     std::span<const std::uint64_t> block_extras,
-                                    std::uint32_t prompt_tokens) const {
+                                    std::uint32_t prompt_tokens, bool allow_exact) const {
     if (tokens.size() < prompt_tokens) {
         throw std::invalid_argument("prefix cache match prompt exceeds its tokens");
     }
     MatchResult result;
     if (prompt_tokens < 2) { return result; }
-    const std::uint32_t max_frontier = prompt_tokens - 1U;
+    const std::uint32_t max_frontier = allow_exact ? prompt_tokens : prompt_tokens - 1U;
     const std::uint32_t max_blocks   = max_frontier / kBlockTokens;
 
     std::vector<std::uint32_t> host_only;
@@ -169,9 +169,34 @@ MatchResult PrefixCacheIndex::match(std::span<const TokenId> tokens,
         parent = *child;
     }
 
+    // A miss in the next block still identifies a useful split within it.
+    // These tokens only guide future publication. Never use partial equality
+    // to restore state, and never compare media placeholders as plain tokens.
+    const auto base = static_cast<std::uint32_t>(result.path.size()) * kBlockTokens;
+    result.divergence = base;
+    if (parent.valid() && base < max_frontier) {
+        const auto compare = [&](std::span<const TokenId> other) {
+            const auto part = tokens.subspan(base, std::min<std::size_t>(max_frontier - base, other.size()));
+            const auto end = std::mismatch(part.begin(), part.end(), other.begin()).first;
+            result.divergence = std::max(result.divergence, base + static_cast<std::uint32_t>(end - part.begin()));
+        };
+        const Node& tip = nodes_[parent.index];
+        for (const auto id : tip.children) {
+            // The parent already binds its adapter and earlier media.
+            // A changed extra marks new media in the child block.
+            if (nodes_[id].extra == tip.extra) { compare(nodes_[id].tokens); }
+        }
+        for (const auto id : tip.snapshots) {
+            const auto& s = snapshots_[id];
+            if (s.tail_len) { compare(std::span(s.tail).first(s.tail_len)); }
+        }
+    }
+
     auto consider = [&](std::uint32_t snapshot_index, std::uint32_t path_blocks) {
         const Snapshot& snapshot = snapshots_[snapshot_index];
-        if (snapshot.frontier > max_frontier || !snapshot_valid(snapshot) ||
+        if (snapshot.frontier > max_frontier ||
+            (snapshot.frontier == prompt_tokens && !snapshot.final_hidden) ||
+            !snapshot_valid(snapshot) ||
             !tail_matches(snapshot, tokens)) {
             return;
         }
@@ -236,10 +261,9 @@ void PrefixCacheIndex::note_hit(SnapshotRef snapshot) {
     Snapshot& entry = require(snapshot);
     // Requests came back to it after a pause instead of in one burst (§9.3); the hits it counted
     // before this one are those of what it was until now.
-    const bool returned = 2U * (clock_ - entry.hit_clock) >= hit_window_;
-    entry.hits          = counted_hits(entry) + 1U;
+    const bool returned = 2U * (clock_ - entry.heat.last) >= hit_window_;
+    entry.heat.restored(clock_, hit_window_);
     entry.periodic      = entry.periodic || returned;
-    entry.hit_clock = clock_;
     ++counters_.snapshot_hits;
     entry.last_hit_tick = ++tick_;
     entry.priority_base = inflation_;
@@ -308,7 +332,7 @@ bool PrefixCacheIndex::shared_below(const Snapshot& snapshot) const noexcept {
     return false;
 }
 
-std::uint32_t PrefixCacheIndex::supersede(SnapshotRef snapshot, Supersession cause) {
+ReuseHeat PrefixCacheIndex::supersede(SnapshotRef snapshot, Supersession cause) {
     Snapshot& entry = require(snapshot);
     // A boundary or endpoint serves all its branches. Supersede it only while the tree
     // shows no other conversation below it: until then it is just this lineage's snapshot. A
@@ -318,7 +342,7 @@ std::uint32_t PrefixCacheIndex::supersede(SnapshotRef snapshot, Supersession cau
         ((entry.kind == SnapshotKind::Boundary || entry.kind == SnapshotKind::Endpoint) &&
          shared_below(entry)) ||
         (cause == Supersession::Endpoint && entry.kind != SnapshotKind::Endpoint)) {
-        return 0;
+        return {};
     }
     std::vector<std::uint32_t> dependents;
     collect_retained_dependents(snapshot.index, dependents);
@@ -328,7 +352,20 @@ std::uint32_t PrefixCacheIndex::supersede(SnapshotRef snapshot, Supersession cau
     adjust_retained(entry.anchor, -1);
     // Its retained dependents now value what lies between them and the retained ancestor above.
     revalue_around(snapshot.index, dependents);
-    return counted_hits(entry);
+    // Transfer the credit once, without re-dating it at publication. A retry
+    // of the superseded state starts its own history.
+    const auto carried = entry.heat;
+    entry.heat.weight = 0;
+    return carried;
+}
+
+void PrefixCacheIndex::inherit_heat(SnapshotRef successor, ReuseHeat carried) {
+    auto& entry = require(successor);
+    // Two predecessor paths can describe the same restore. Keep the larger
+    // aged count once, with its original timestamp.
+    if (carried.at(clock_, hit_window_) > entry.heat.at(clock_, hit_window_)) {
+        entry.heat = carried;
+    }
 }
 
 // ---- pins --------------------------------------------------------------------------------------
@@ -717,6 +754,12 @@ bool PrefixCacheIndex::allocate_slabs(std::uint32_t count, std::vector<std::uint
                                       std::uint32_t protect_snapshot, std::uint32_t keep_snapshot,
                                       double claim) {
     out.clear();
+    return make_host_room(count, protect_snapshot, keep_snapshot, claim) &&
+           take_free_slabs(count, out);
+}
+
+bool PrefixCacheIndex::make_host_room(std::uint32_t count, std::uint32_t protect_snapshot,
+                                      std::uint32_t keep_snapshot, double claim) {
     if (count > config_.host_slabs) { return false; }
     while (free_slabs_.size() < count) {
         if (dead_head_ != kNoId) {
@@ -765,12 +808,47 @@ bool PrefixCacheIndex::allocate_slabs(std::uint32_t count, std::vector<std::uint
         }
         ++counters_.host_snapshot_evictions;
     }
-    for (std::uint32_t taken = 0; taken < count; ++taken) {
-        std::pop_heap(free_slabs_.begin(), free_slabs_.end(), std::greater<>{});
-        out.push_back(free_slabs_.back());
-        free_slabs_.pop_back();
-    }
     return true;
+}
+
+void PrefixCacheIndex::restore_metadata(SnapshotRef ref, std::uint32_t hits, bool branch_point,
+                                        bool periodic) {
+    auto& snapshot = require(ref);
+    snapshot.heat = {double(hits), clock_};
+    snapshot.branch_point = branch_point;
+    snapshot.periodic = periodic;
+}
+
+bool PrefixCacheIndex::reserve_import(std::uint32_t blocks, std::uint32_t snapshots,
+                                      std::uint32_t tails) {
+    const auto slabs = std::uint64_t{snapshots} * config_.image_slabs + blocks + tails;
+    return slabs <= config_.host_slabs &&
+           make_host_room(static_cast<std::uint32_t>(slabs), kNoId, kNoId,
+                          std::numeric_limits<double>::infinity()) &&
+           free_nodes_.size() >= blocks && free_snapshots_.size() >= snapshots;
+}
+
+std::vector<SnapshotRef> PrefixCacheIndex::live_snapshots() const {
+    std::vector<SnapshotRef> refs;
+    refs.reserve(snapshot_count_);
+    for (std::uint32_t i = 0; i < snapshots_.size(); ++i) {
+        if (snapshots_[i].occupied) { refs.push_back(ref_of_snapshot(i)); }
+    }
+    return refs;
+}
+
+void PrefixCacheIndex::abort_import_block(NodeRef block) {
+    const auto& node = require(block);
+    if (!node.children.empty() || !node.snapshots.empty() || node.pins ||
+        node.device != CopyState::Absent || node.host != CopyState::Resident) {
+        invariant("an interrupted import can only discard its own unlinked leaf");
+    }
+    remove_subtree(block.index);
+}
+
+void PrefixCacheIndex::erase_snapshot(SnapshotRef ref) {
+    if (require(ref).pins != 0) { invariant("erasing a pinned session snapshot"); }
+    remove_snapshot(ref.index);
 }
 
 std::optional<std::uint32_t> PrefixCacheIndex::begin_host_fill(NodeRef ref, SnapshotRef keep,
@@ -997,7 +1075,7 @@ std::optional<std::uint32_t> PrefixCacheIndex::acquire_device_slot(double claim)
 }
 
 double PrefixCacheIndex::estimate_priority(std::uint32_t base_frontier, std::uint32_t frontier,
-                                           bool tail, std::uint32_t hits) const noexcept {
+                                           bool tail, ReuseHeat heat) const noexcept {
     // priority() of a snapshot that has not been published yet: its lineage's hits, and the
     // blocks between its nearest retained snapshot and itself are its own.
     if (frontier <= base_frontier) { return inflation_; }
@@ -1009,7 +1087,7 @@ double PrefixCacheIndex::estimate_priority(std::uint32_t base_frontier, std::uin
         static_cast<double>(tail ? config_.block_bytes : 0ULL) +
         static_cast<double>(exclusive_blocks) * static_cast<double>(config_.block_bytes);
     return inflation_ +
-           (1.0 + static_cast<double>(hits)) * std::max(0.0, saved) / std::max(size, 1.0);
+           (1.0 + static_cast<double>(heat.hits(clock_, hit_window_))) * std::max(0.0, saved) / std::max(size, 1.0);
 }
 
 double PrefixCacheIndex::retained_priority(std::span<const SnapshotRef> snapshots) const noexcept {
@@ -1033,7 +1111,7 @@ PublishResult PrefixCacheIndex::publish_snapshot(NodeRef anchor, std::uint32_t f
                                                  std::span<const TokenId> tail,
                                                  std::optional<std::uint32_t> tail_device_id,
                                                  std::uint32_t device_slot, SnapshotKind kind,
-                                                 std::uint32_t hits) {
+                                                 ReuseHeat heat, bool final_hidden) {
     if (device_slot >= slot_state_.size() || slot_state_[device_slot] != SlotState::Staging) {
         invariant("prefix cache snapshot image is not in a staging slot");
     }
@@ -1089,8 +1167,8 @@ PublishResult PrefixCacheIndex::publish_snapshot(NodeRef anchor, std::uint32_t f
     snapshot.host                   = CopyState::Absent;
     snapshot.pins                   = 0;
     snapshot.kind                   = kind;
-    snapshot.hits                   = hits;
-    snapshot.hit_clock              = clock_;
+    snapshot.final_hidden           = final_hidden;
+    snapshot.heat                   = heat.weight ? heat : ReuseHeat{0, clock_};
     snapshot.last_hit_tick          = ++tick_;
     snapshot.priority_base          = inflation_;
     snapshot.superseded             = false;
@@ -1141,16 +1219,7 @@ void PrefixCacheIndex::update_priority(std::uint32_t index) {
 }
 
 std::uint32_t PrefixCacheIndex::counted_hits(const Snapshot& snapshot) const noexcept {
-    // A periodic snapshot keeps half its hits for a second window. While the working set overflows
-    // the cache, conversations that missed are prefilled again and republish their ladder taps,
-    // and the clock can pass a whole window between two questions about a document asked every
-    // round, or between two turns of a conversation; dropping all its hits there evicted it for a
-    // conversation that missed anyway (issue #248). A document asked in one burst gets no second
-    // window: it would hold the cache a window longer than the hits that earned it, against the
-    // conversations that follow (issue #222's order).
-    const std::uint64_t age = clock_ - snapshot.hit_clock;
-    if (age < hit_window_) { return snapshot.hits; }
-    return snapshot.periodic && age < 2U * hit_window_ ? snapshot.hits / 2U : 0U;
+    return snapshot.heat.hits(clock_, hit_window_);
 }
 
 double PrefixCacheIndex::priority(const Snapshot& snapshot) const noexcept {
@@ -1513,8 +1582,9 @@ std::optional<RestoredBlock> PrefixCacheIndex::restore_host_block(NodeRef parent
         throw std::invalid_argument("prefix cache restore requires a Host tier and a full block");
     }
     const std::uint32_t parent_index = parent.valid() ? parent.index : kNoId;
-    if (parent.valid() && require(parent).host != CopyState::Resident) {
-        invariant("prefix cache restored block has no Host-resident parent");
+    if (parent.valid() && require(parent).host != CopyState::Resident &&
+        nodes_[parent.index].device != CopyState::Resident) {
+        invariant("prefix cache restored block has no resident parent");
     }
     if (find_child(parent, lookup_hash, tokens, extra)) { return std::nullopt; }
     std::vector<std::uint32_t> slab;
@@ -1557,7 +1627,8 @@ PrefixCacheIndex::restore_host_snapshot(NodeRef anchor, std::uint32_t frontier,
     const std::uint32_t anchor_index = anchor.valid() ? anchor.index : kNoId;
     const std::uint32_t base = anchor.valid() ? (require(anchor).depth + 1U) * kBlockTokens : 0U;
     if (frontier == 0 || frontier != base + static_cast<std::uint32_t>(tail.size()) ||
-        (anchor.valid() && nodes_[anchor_index].host != CopyState::Resident)) {
+        (anchor.valid() && nodes_[anchor_index].host != CopyState::Resident &&
+         nodes_[anchor_index].device != CopyState::Resident)) {
         throw std::invalid_argument("prefix cache restored snapshot does not match its anchor");
     }
     std::vector<std::uint32_t>& anchored =
@@ -1590,8 +1661,8 @@ PrefixCacheIndex::restore_host_snapshot(NodeRef anchor, std::uint32_t frontier,
     snapshot.host                   = CopyState::Resident;
     snapshot.pins                   = 0;
     snapshot.kind                   = kind;
-    snapshot.hits                   = hits;
-    snapshot.hit_clock              = clock_;
+    snapshot.final_hidden           = false; // Files do not attest the last hidden column.
+    snapshot.heat                   = {double(hits), clock_};
     snapshot.last_hit_tick          = ++tick_;
     snapshot.priority_base          = inflation_;
     snapshot.superseded             = false;
@@ -1643,37 +1714,65 @@ HostRestorePlan plan_host_restore(std::span<const std::int32_t> block_parents,
         return plan;
     }
 
-    std::vector<double> density(snapshots.size());
-    for (std::size_t index = 0; index < snapshots.size(); ++index) {
-        const SavedSnapshotShape& snapshot = snapshots[index];
-        const std::uint64_t path =
-            snapshot.anchor < 0 ? 0U : path_blocks[static_cast<std::size_t>(snapshot.anchor)];
+    // A block becomes free to later selections once a retained path includes it.
+    // Only forks and anchors can change a candidate's marginal cost. Skip the
+    // intervening runs, so a rescore need not walk each token block of a long file.
+    std::vector<std::uint32_t> uses(block_count);
+    for (auto parent : block_parents) {
+        if (parent >= 0) { ++uses[parent]; }
+    }
+    std::vector<double> value;
+    value.reserve(snapshots.size());
+    for (const auto& snapshot : snapshots) {
+        if (snapshot.anchor >= 0) { ++uses[snapshot.anchor]; }
         const double saved = config.cost.prefill_seconds(0, snapshot.frontier) -
                              config.cost.restore_seconds(config.image_bytes);
-        const double size =
-            static_cast<double>(config.image_bytes) +
-            static_cast<double>(snapshot.slabs > config.image_slabs ? config.block_bytes : 0U) +
-            static_cast<double>(path) * static_cast<double>(config.block_bytes);
-        density[index] =
-            (1.0 + static_cast<double>(snapshot.hits)) * std::max(0.0, saved) / std::max(size, 1.0);
+        value.push_back((1.0 + static_cast<double>(snapshot.hits)) * std::max(0.0, saved));
     }
-    std::vector<std::uint32_t> order(snapshots.size());
-    for (std::uint32_t index = 0; index < order.size(); ++index) { order[index] = index; }
-    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t left, std::uint32_t right) {
-        if (density[left] != density[right]) { return density[left] > density[right]; }
-        return snapshots[left].frontier > snapshots[right].frontier;
-    });
+    std::vector<std::int32_t> nearest(block_count, -1);
+    std::vector<std::size_t> forks;
+    for (std::size_t i = 0; i < block_count; ++i) {
+        if (uses[i] > 1) {
+            nearest[i] = static_cast<std::int32_t>(i);
+            forks.push_back(i);
+        } else if (block_parents[i] >= 0) {
+            nearest[i] = nearest[block_parents[i]];
+        }
+    }
 
     std::uint64_t left = host_slabs;
-    for (const std::uint32_t index : order) {
-        const SavedSnapshotShape& snapshot = snapshots[index];
-        std::uint64_t need                 = snapshot.slabs;
-        for (std::int32_t block = snapshot.anchor;
-             block >= 0 && !plan.blocks[static_cast<std::size_t>(block)];
-             block = block_parents[static_cast<std::size_t>(block)]) {
-            ++need;
+    auto paid = std::move(uses); // each fork is overwritten in parent-first order
+    while (left >= config.image_slabs) {
+        const auto covered = [&](std::int32_t block) -> std::uint32_t {
+            if (block < 0) { return 0; }
+            if (plan.blocks[block]) { return path_blocks[block]; }
+            return nearest[block] < 0 ? 0U : paid[nearest[block]];
+        };
+        for (const auto fork : forks) {
+            paid[fork] = plan.blocks[fork] ? path_blocks[fork] : covered(block_parents[fork]);
         }
-        if (need > left) { continue; }
+        std::size_t index = snapshots.size();
+        double best = -1;
+        std::uint64_t need = 0;
+        for (std::size_t i = 0; i < snapshots.size(); ++i) {
+            if (plan.snapshots[i]) { continue; }
+            const auto& candidate = snapshots[i];
+            const auto anchor = candidate.anchor;
+            const auto blocks = anchor < 0 ? 0U : path_blocks[anchor] - covered(anchor);
+            const auto slabs = std::uint64_t(candidate.slabs) + blocks;
+            if (slabs > left) { continue; }
+            const auto tail = candidate.slabs > config.image_slabs ? 1U : 0U;
+            const double bytes = double(config.image_bytes) + (blocks + tail) * double(config.block_bytes);
+            const double density = value[i] / std::max(1.0, bytes);
+            if (index == snapshots.size() || density > best ||
+                (density == best && candidate.frontier > snapshots[index].frontier)) {
+                index = i;
+                best = density;
+                need = slabs;
+            }
+        }
+        if (index == snapshots.size()) { break; }
+        const auto& snapshot = snapshots[index];
         for (std::int32_t block = snapshot.anchor;
              block >= 0 && !plan.blocks[static_cast<std::size_t>(block)];
              block = block_parents[static_cast<std::size_t>(block)]) {

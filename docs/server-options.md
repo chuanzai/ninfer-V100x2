@@ -1083,7 +1083,7 @@ Enable media input and load Vision GPU allocations.
 
 `--vision-residency auto|resident|overlay|cpu` · **Default** `auto`
 
-`auto` is `overlay` with the routed experts off the GPU, the tower's memory then holding more of them (a Qwen3.5-core model's tower stays), or where the tower leaves the requests' context too little device memory, and `resident` otherwise ([Vision residency](https://iamwavecut.github.io/ninfer-all/docs/server-drafting.html#vision-residency)). `overlay` keeps the Vision tower in pinned host memory and encodes each image inside a window borrowed from the evict-ranked text weight tail, so `--vision` no longer reserves device memory and `--kv-capacity auto` resolves the no-vision capacity; requires `--vision` and CUDA virtual memory management; Gemma 4 keeps its tower's blocks pinned and streams them through a two-block device window instead. `--vision-offload on|off` is accepted as an alias for `overlay|resident`. `cpu` decodes the tower to host FP32 and encodes on CPU threads with no device Vision memory (see [Vision residency](https://iamwavecut.github.io/ninfer-all/docs/server-drafting.html#vision-residency)); it caps `--vision-max-merged` at 256 unless given. Qwen3.8-Flash-Next and Qwen4 keep it resident or, with `overlay`, in pinned memory, each item's blocks streaming through a window that starts the first device's workspace, sized at startup for `--vision-max-merged`, and refuse `cpu` ([Qwen3.8-Flash-Next](https://iamwavecut.github.io/ninfer-all/docs/flash-memory.html#sequences-kv-and-the-context-cache)); DeepSeek-V4.1, Inkling 2, Mistral 5 Nano and Muse Glimmer keep it resident or, with `overlay`, stream its blocks from pinned memory through a two-block device window, and refuse `cpu` ([Muse Glimmer](https://iamwavecut.github.io/ninfer-all/docs/muse-glimmer.html#images-and-video)).
+`auto` is `overlay` with the routed experts off the GPU, the tower's memory then holding more of them (a Qwen3.5-core model's tower stays), or where the tower leaves the requests' context too little device memory, and `resident` otherwise ([Vision residency](https://iamwavecut.github.io/ninfer-all/docs/server-drafting.html#vision-residency)). `overlay` keeps the Vision tower in pinned host memory and encodes each image inside a window borrowed from the evict-ranked text weight tail, so `--vision` no longer reserves device memory and `--kv-capacity auto` resolves the no-vision capacity; requires `--vision` and CUDA virtual memory management; Gemma 4 keeps its tower's blocks pinned and streams them through a two-block device window instead. `--vision-offload on|off` is accepted as an alias for `overlay|resident`. `cpu` decodes the tower to host FP32 and encodes on CPU threads with no device Vision memory (see [Vision residency](https://iamwavecut.github.io/ninfer-all/docs/server-drafting.html#vision-residency)); it caps `--vision-max-merged` at 256 unless given. Qwen3.8-Flash-Next and Qwen4 keep it resident or, with `overlay`, in pinned memory, each item's blocks streaming through a window that starts the first device's workspace, sized at startup for `--vision-max-merged`, and refuse `cpu` ([Qwen3.8-Flash-Next](https://iamwavecut.github.io/ninfer-all/docs/flash-memory.html#sequences-kv-and-the-context-cache)); DeepSeek-V4.1, Hy4-Flash, Inkling 2, Mistral 5 Nano and Muse Glimmer keep it resident or, with `overlay`, stream its blocks from pinned memory through a two-block device window, and refuse `cpu` ([Muse Glimmer](https://iamwavecut.github.io/ninfer-all/docs/muse-glimmer.html#images-and-video)).
 
 #### `--vision-cpu`
 
@@ -1159,7 +1159,7 @@ Disable compatible-prefix caching.
 
 **Default** default
 
-The hybrid prefix cache ([spec](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-prefix-cache-spec.html)), the default: content-addressed 64-token KV blocks shared across requests plus sparse state snapshots. It configures itself: `--kv-capacity` defaults to `auto` (free VRAM becomes Device block cache) and `--host-cache-mib` sizes the one pinned Host pool that blocks and snapshots share. Without this flag or `--use-original-prefix-caching`, an option only the checkpoint catalog serves selects the catalog instead: its capacities (`--device-state-slots`, `--host-state-slots`, `--host-kv-mib`, `--max-private-continuations`, `--max-shared-prefixes`, `--max-long-anchors-per-continuation`), its anchors and policies (`--auto-long-anchors`, `--long-anchor-spacing`, `--branch-anchors`, `--no-endpoint-anchors`, `--progress-anchor-tokens`, `--auto-prefix-grid`, `--derive-session-keys`, `--context-cache-policy`, `--release-diverged-checkpoints`, `--thorough-admission-search`, `--recency-eviction`, `--value-aware-demote`), the disk tier, slot files, several `--devices`, `--no-prefix-reuse` or a `--graft`. Named, the flag keeps the hybrid cache over several `--devices` (pipeline stages or `--tensor-parallel`) and rejects the other options instead. Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2, Mistral 5 Nano, Muse Glimmer and Qwen3.8-Flash-Next keep their own context caches, which the catalog options configure; they refuse this flag, the hybrid options below other than `--prefix-cache-file`, and `--graft` at startup. Requests that share a new prefix with one still prefilling wait for its snapshot instead of prefilling the prefix again, which uses concurrent prefill (on by default) to admit them meanwhile. On an RTX 3090 with Qwen3.8-27B (`rk4v4`, 131K context) the agentic replay of `bench/agentic_ab` (seed 42, half scale) ran with an average time to first token of 55.6 s instead of 97.9 s on the catalog, served 84 % of prompt tokens from the cache instead of 46 %, and finished in 43.6 instead of 60.2 minutes; its one history-edit turn took 389 s instead of 183 s, and decode ran 1.4 % slower.
+The hybrid prefix cache ([spec](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-prefix-cache-spec.html)), the default: content-addressed 64-token KV blocks shared across requests plus sparse state snapshots. It configures itself: `--kv-capacity` defaults to `auto` (free VRAM becomes Device block cache) and `--host-cache-mib` sizes the one pinned Host pool that blocks and snapshots share. Without this flag or `--use-original-prefix-caching`, an option only the checkpoint catalog serves selects the catalog instead: its capacities (`--device-state-slots`, `--host-state-slots`, `--host-kv-mib`, `--max-private-continuations`, `--max-shared-prefixes`, `--max-long-anchors-per-continuation`), its anchors and policies (`--long-anchor-spacing`, `--no-endpoint-anchors`, `--progress-anchor-tokens`, `--auto-prefix-grid`, `--derive-session-keys`, `--context-cache-policy`, `--release-diverged-checkpoints`, `--thorough-admission-search`, `--recency-eviction`, `--value-aware-demote`). Pipeline stages and `--tensor-parallel` use the same default as a single device. An explicit `--use-alt-prefix-caching` rejects catalog options. Gemma 4, Flint, DeepSeek-V4.1, Hy4-Flash, Inkling 2, Mistral 5 Nano, Muse Glimmer and Qwen3.8-Flash-Next keep their own context caches, which the catalog options configure; they refuse this flag, the hybrid options below other than `--prefix-cache-file`, and `--graft` at startup. Requests that share a new prefix with one still prefilling wait for its snapshot instead of prefilling the prefix again, which uses concurrent prefill (on by default) to admit them meanwhile. On an RTX 3090 with Qwen3.8-27B (`rk4v4`, 131K context) the agentic replay of `bench/agentic_ab` (seed 42, half scale) ran with an average time to first token of 55.6 s instead of 97.9 s on the catalog, served 84 % of prompt tokens from the cache instead of 46 %, and finished in 43.6 instead of 60.2 minutes; its one history-edit turn took 389 s instead of 183 s, and decode ran 1.4 % slower.
 
 #### `--use-original-prefix-caching`
 
@@ -1221,7 +1221,7 @@ Shared pinned Host Main/Backend KV byte capacity in MiB.
 
 `--host-cache-mib N|auto` · **Default** hybrid `8192`; otherwise unset (component flags used)
 
-Single pinned Host RAM ceiling for the whole retention tier in MiB. Hybrid mode: the slab pool KV blocks and state snapshots share, split at run time by eviction value; `0` keeps the cache on the Device only, and a nonzero budget below one snapshot is rejected. Default cache: the engine derives the Host StateImage slot count from the checkpoint inventory the capture path creates, spends the remaining state headroom on more long anchors per continuation when `--auto-long-anchors` is on, and gives Host KV the remainder. `auto` sizes it once the weights are loaded (and, for Qwen3.8-Flash-Next, its experts pinned) from the host memory still available, the smaller of the system's available memory, what the process's memory cgroup allows and, on Windows and WSL2, what every GPU's shared memory segment can still lock, less `--host-cache-reserve-mib` and, with Vision, the media caches, and never above `--host-cache-max-mib` or `--host-cache-percent` of the machine's memory; for a machine that serves this one process, since pinned pages cannot be reclaimed. Replaces `--host-state-slots` and `--host-kv-mib`, which are rejected alongside it. Qwen3.8-Flash-Next and Gemma 4 keep their sequences' state images within this budget (or `--host-kv-mib`).
+Single pinned Host RAM ceiling for the whole retention tier in MiB. Hybrid mode: the slab pool KV blocks and state snapshots share, split at run time by eviction value; `0` keeps the cache on the Device only, and a nonzero budget below one snapshot is rejected. The checkpoint catalog derives the Host StateImage slot count from the checkpoint inventory the capture path creates, spends the remaining state headroom on more long anchors per continuation when the anchor limit is positive, and gives Host KV the remainder. `auto` sizes it once the weights are loaded (and, for Qwen3.8-Flash-Next, its experts pinned) from the host memory still available, the smaller of the system's available memory, what the process's memory cgroup allows and, on Windows and WSL2, what every GPU's shared memory segment can still lock, less `--host-cache-reserve-mib` and, with Vision, the media caches, and never above `--host-cache-max-mib` or `--host-cache-percent` of the machine's memory; for a machine that serves this one process, since pinned pages cannot be reclaimed. Replaces `--host-state-slots` and `--host-kv-mib`, which are rejected alongside it. Qwen3.8-Flash-Next and Gemma 4 keep their sequences' state images within this budget (or `--host-kv-mib`).
 
 #### `--host-cache-reserve-mib`
 
@@ -1269,9 +1269,16 @@ Engine-wide shared stable-prefix descriptor capacity.
 
 #### `--max-long-anchors-per-continuation`
 
-`--max-long-anchors-per-continuation N` · **Default** `2`, `4` with `--auto-long-anchors`
+`--max-long-anchors-per-continuation N` · **Default** `4`
 
-Private long-anchor limit per continuation; with `--auto-long-anchors`, `--host-cache-mib` raises it within the state inventory it funds and never lowers it.
+The checkpoint catalog saves message boundaries and points where a request diverges from a retained conversation.
+For a match with an active request, the catalog predicts a checkpoint at a full prefill step.
+It also uses a full step when the split would leave fewer than 64 prompt tokens.
+This option sets the number of private anchors per continuation. Zero disables private long anchors.
+With `--host-cache-mib`, the catalog first reserves the endpoint, rewrite and shared states.
+It reduces the default count if the remaining state budget cannot hold four anchors per owner.
+An explicit positive count must fit. Either count can increase when the budget and context permit.
+Automatic checkpoints do not change the cache mode.
 
 #### `--auto-prefix-grid`
 
@@ -1284,18 +1291,6 @@ Offer shared-prefix candidates on a token grid, so callers whose prompts start a
 **Default** off
 
 A request that names no session -- Chat Completions and Messages carry none -- gets a key derived from its instruction messages and first user message, which stay fixed for the conversation's life. The conversation then keeps a session lineage and live-session retention for its checkpoints, as a Responses conversation does. A client compaction rewrites the first user message and starts a new key.
-
-#### `--auto-long-anchors`
-
-**Default** off
-
-The engine anchors up to that many message boundaries of every request itself, so a later request that rewrites earlier history -- a compacted or edited transcript -- resumes from the nearest retained anchor instead of root; each anchor costs a prefill split and a StateImage whether or not the client ever rewrites.
-
-#### `--branch-anchors`
-
-**Default** off
-
-Before a request is planned, the engine finds the deepest point its prompt matches a retained conversation or shared prefix token for token; when that owner's checkpoints all end at least 1024 tokens below it, the request captures a private long anchor there, so the next request that diverges at the same point (an agent branching off a long shared history) resumes from it instead of re-prefilling the matched tail. Costs a catalog scan per planned request and, where it fires, a prefill split and a StateImage; it uses the long-anchor capacity. Setting it selects the checkpoint catalog.
 
 #### `--no-endpoint-anchors`
 
@@ -1313,7 +1308,7 @@ Every prompt offers a private long anchor at each multiple of `N` tokens strictl
 
 `--long-anchor-spacing N` · **Default** `1024`
 
-With `--auto-long-anchors`, the minimum token gap between automatic anchors, doubling per anchor walking back from the prompt end (anchor k sits at least `N * 2^k` tokens below the previous grid point), so short tool-loop turns do not each cost an anchor and deep history stays covered; `0` anchors every one of the last boundaries.
+The minimum token gap between automatic anchors, doubling per anchor walking back from the prompt end (anchor k sits at least `N * 2^k` tokens below the previous grid point), so short tool-loop turns do not each cost an anchor and deep history stays covered; `0` anchors every one of the last boundaries.
 
 #### `--max-cache-markers-per-request`
 
@@ -1327,7 +1322,8 @@ Caller marker input-complexity bound.
 
 `--slot-save-path DIR` · **Default** disabled
 
-Enable `POST /slots/{id}` save/restore/erase with files in `DIR` (created at startup); see [Slots](https://iamwavecut.github.io/ninfer-all/docs/server-endpoints.html#slots).
+Enable `POST /slots/{id}` save/restore/erase with files in `DIR` (created at startup).
+Select the catalog to read catalog files. The hybrid cache can restore a branch with any host budget if the selected tier has space. See [Slots](https://iamwavecut.github.io/ninfer-all/docs/server-endpoints.html#slots).
 
 #### `--auto-save-evicted`
 
@@ -1339,7 +1335,7 @@ Write an evicted session back to its bound slot file; requires `--slot-save-path
 
 `--disk-kv-path DIR` · **Default** off
 
-Disk tier under the Host tier; see [Disk tier](https://iamwavecut.github.io/ninfer-all/docs/context-cache.html#disk-tier).
+See [Disk tier](https://iamwavecut.github.io/ninfer-all/docs/context-cache.html#disk-tier).
 
 #### `--disk-kv-gib`
 
@@ -1437,7 +1433,7 @@ Without either, the template decides: Qwen3.8 and Mistral 5 keep it, Qwen3.6 rem
 
 `--graft NAME=PATH` · **Default** none
 
-Load a [prompt graft](https://iamwavecut.github.io/ninfer-all/docs/adapters.html#prompt-grafts) a request may select by name; repeatable.
+Load a [prompt graft](https://iamwavecut.github.io/ninfer-all/docs/adapters.html#prompt-grafts) a request may select by name. Repeat this option for more grafts. A direct graft keeps its state and KV resident. Branches share its complete pages and copy the partial last page before they append tokens.
 
 #### `--default-graft`
 
@@ -1630,7 +1626,7 @@ begins, and a request that finds none free resumes such a turn's next turn from 
 checkpoint. A start whose KV capacity does not fit beside them drops them and logs it; such a
 turn's next turn then resumes from the prompt's checkpoint. Host State and Host KV are independent startup-fixed
 pinned-memory capacities; Host KV is shared by Main and the selected Backend pool and is consumed in
-physical page extents. `--no-prefix-reuse` selects root-only Engine mode and cannot be combined with
+physical page extents. `--no-prefix-reuse` uses the normal admission path with no saved snapshots and cannot be combined with
 any option that sizes or shapes the context cache, including zero-valued flags.
 
 Run `./build/apps/ninfer-serve --help` for the exact option contract.

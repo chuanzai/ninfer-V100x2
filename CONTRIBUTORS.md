@@ -55,6 +55,7 @@ their source commit, so `git log` is the complete record; this page keeps the cr
 | [griponpro](https://github.com/griponpro) | The Qwen4 field report on an RTX 3090 Ti, and a clean Windows build of the test bundle | [#1077](https://github.com/iamwavecut/ninfer-all/pull/1077), [#1185](https://github.com/iamwavecut/ninfer-all/pull/1185) |
 | [KuehhornIT](https://github.com/KuehhornIT) | NVFP4 conversion of Muse Glimmer from BF16 checkpoints | [#1197](https://github.com/iamwavecut/ninfer-all/pull/1197) |
 | [nevermore131315](https://github.com/nevermore131315) (Nevermore Team I, C, G) | The second-continuation case and measurements of conversation branches | [#1521](https://github.com/iamwavecut/ninfer-all/issues/1521) |
+| [IronicDeGawd](https://github.com/IronicDeGawd) | Image encoding with the Hy4.1-Flash vision tower | [#1694](https://github.com/iamwavecut/ninfer-all/pull/1694) |
 
 ## Work carried from other forks
 
@@ -139,6 +140,11 @@ two-stage GDN prefill, parallel query tiles, MX FP8 MMA and Minnnn's column-band
   `strata-dsv41`. The order in which `--draft-experts` keeps the DSpark drafter's experts is
   [Basalt](https://github.com/jesdga95/basalt)'s profile `deepseek41-40x384-dspark.prof` (MIT,
   copyright 2026 Jesús Gulfo).
+- Hy4.1-flash's images follow the makers'
+  [Transformers code](https://github.com/huggingface/transformers/pull/50903) (rotary positions,
+  n-grams at an image). Their sizes and the vision tower's order of operations were checked against
+  [Project Maya](https://github.com/mw00/project-maya) (MIT, copyright 2026 Peasant Smith and the
+  Project Maya contributors).
 - The DSpine drafter artifact converts Tencent's
   [Qwen3.8-27B-DSpine-b16](https://huggingface.co/tencent/Qwen3.8-27B-DSpine-b16) (Apache-2.0).
   DSpine support follows Tencent's reference implementation

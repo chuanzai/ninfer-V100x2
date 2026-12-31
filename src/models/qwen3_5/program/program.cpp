@@ -338,6 +338,10 @@ Program::Program(std::unique_ptr<detail::ProgramImpl> impl) noexcept : impl_(std
 
 Program::~Program() noexcept = default;
 
+std::uint32_t Program::active_prefix_tokens(const PreparedPrompt& prompt) const {
+    return impl_->active_prefix_tokens(PreparedPromptAccess::view(prompt));
+}
+
 std::uint32_t Program::matched_prefix_tokens(const ContinuationHandle& owner,
                                              const PreparedPrompt& prompt) const {
     return impl_->matched_prefix_tokens(owner, PreparedPromptAccess::view(prompt));
@@ -763,6 +767,29 @@ std::optional<std::uint32_t> Program::hybrid_prefetch(const PreparedPrompt& prom
 std::uint32_t Program::hybrid_prefetch_room() const noexcept {
     return impl_->hybrid_prefetch_room();
 }
+
+void Program::set_branch_handoff(BranchHandoff observer) {
+    impl_->set_branch_handoff(std::move(observer));
+}
+
+SessionSnapshot Program::resident_branch(std::uint32_t lane, std::string_view binding) {
+    return impl_->resident_branch(lane, binding);
+}
+
+SlotState Program::hybrid_slot_state(std::uint32_t lane) const {
+    return impl_->hybrid_slot_state(lane);
+}
+
+SessionSnapshot Program::save_branch(std::uint32_t lane, std::string_view binding) {
+    return impl_->save_branch(lane, binding);
+}
+
+SlotState Program::restore_branch(std::uint32_t lane, std::span<const std::uint8_t> bytes,
+                                  std::string_view binding) {
+    return impl_->restore_branch(lane, bytes, binding);
+}
+
+void Program::erase_branch(std::uint32_t lane) { impl_->erase_branch(lane); }
 
 HybridPrefixCacheStats Program::hybrid_stats() const noexcept { return impl_->hybrid_stats(); }
 

@@ -1,4 +1,976 @@
 {
+  "Скачать файлы": [
+    "Download files",
+    "Dateien herunterladen",
+    "Descargar archivos",
+    "Télécharger les fichiers",
+    "Baixar arquivos",
+    "下载文件",
+    "ファイルをダウンロード"
+  ],
+  "официальная версия": [
+    "official release",
+    "offizielle Version",
+    "versión oficial",
+    "version officielle",
+    "versão oficial",
+    "官方版本",
+    "公式版"
+  ],
+  "рекомендуем": [
+    "recommended",
+    "empfohlen",
+    "recomendado",
+    "recommandé",
+    "recomendado",
+    "推荐",
+    "推奨"
+  ],
+  "управление мышью": [
+    "mouse control",
+    "Maussteuerung",
+    "control del ratón",
+    "contrôle de la souris",
+    "controle do mouse",
+    "鼠标控制",
+    "マウス操作"
+  ],
+  "в разработке": [
+    "work in progress",
+    "in Entwicklung",
+    "en desarrollo",
+    "en développement",
+    "em desenvolvimento",
+    "开发中",
+    "開発中"
+  ],
+  "бит": [
+    "bits",
+    "Bit",
+    "bits",
+    "bits",
+    "bits",
+    "位",
+    "ビット"
+  ],
+  "Б": [
+    "B",
+    "B",
+    "B",
+    "o",
+    "B",
+    "B",
+    "B"
+  ],
+  "КиБ": [
+    "KiB",
+    "KiB",
+    "KiB",
+    "Kio",
+    "KiB",
+    "KiB",
+    "KiB"
+  ],
+  "МиБ": [
+    "MiB",
+    "MiB",
+    "MiB",
+    "Mio",
+    "MiB",
+    "MiB",
+    "MiB"
+  ],
+  "ГиБ": [
+    "GiB",
+    "GiB",
+    "GiB",
+    "Gio",
+    "GiB",
+    "GiB",
+    "GiB"
+  ],
+  "ток/с": [
+    "tok/s",
+    "Tok./s",
+    "tok/s",
+    "jetons/s",
+    "tok/s",
+    "词元/秒",
+    "トークン/秒"
+  ],
+  "Повторить очистку": [
+    "Retry cleanup",
+    "Erneut bereinigen",
+    "Reintentar limpieza",
+    "Réessayer le nettoyage",
+    "Tentar limpar novamente",
+    "重新清理",
+    "再度クリーンアップ"
+  ],
+  "Не удалось удалить временные файлы": [
+    "Could not remove temporary files",
+    "Temporäre Dateien konnten nicht entfernt werden",
+    "No se pudieron eliminar los archivos temporales",
+    "Impossible de supprimer les fichiers temporaires",
+    "Não foi possível remover os arquivos temporários",
+    "无法删除临时文件",
+    "一時ファイルを削除できませんでした"
+  ],
+  "Обновление прервано": [
+    "Update interrupted",
+    "Update unterbrochen",
+    "Actualización interrumpida",
+    "Mise à jour interrompue",
+    "Atualização interrompida",
+    "更新中断",
+    "更新が中断されました"
+  ],
+  "Не удаляйте папку обновления и settings.json.": [
+    "Keep the update folder and settings.json.",
+    "Behalten Sie den Update-Ordner und settings.json.",
+    "Conserva la carpeta de actualización y settings.json.",
+    "Conservez le dossier de mise à jour et settings.json.",
+    "Mantenha a pasta de atualização e o arquivo settings.json.",
+    "请保留更新文件夹和 settings.json。",
+    "更新フォルダーと settings.json は削除しないでください。"
+  ],
+  "Запись об обновлении повреждена. Сохраните резервные файлы и проверьте раздел replacement.": [
+    "The update record is damaged. Keep the backup files and check the replacement section.",
+    "Der Update-Eintrag ist beschädigt. Behalten Sie die Sicherungsdateien und prüfen Sie den Abschnitt replacement.",
+    "El registro de actualización está dañado. Conserva los archivos de respaldo y revisa la sección replacement.",
+    "Les données de mise à jour sont endommagées. Conservez les sauvegardes et vérifiez la section replacement.",
+    "O registro da atualização está danificado. Mantenha os arquivos de backup e verifique a seção replacement.",
+    "更新记录已损坏。请保留备份文件并检查 replacement 部分。",
+    "更新記録が破損しています。バックアップファイルを残し、replacement セクションを確認してください。"
+  ],
+  "Найден посторонний файл. Перенесите его в другую папку.": [
+    "Move the extra file shown below to another folder.",
+    "Verschieben Sie die unten angegebene zusätzliche Datei in einen anderen Ordner.",
+    "Mueve el archivo adicional que se indica abajo a otra carpeta.",
+    "Déplacez le fichier supplémentaire indiqué ci-dessous dans un autre dossier.",
+    "Mova o arquivo extra indicado abaixo para outra pasta.",
+    "请将下面列出的多余文件移到其他文件夹。",
+    "以下の余分なファイルを他のフォルダーに移動してください。"
+  ],
+  "Файл изменился или перемещён. Верните исходный файл на место.": [
+    "A file changed or moved. Put the original file back in its place.",
+    "Eine Datei wurde geändert oder verschoben. Stellen Sie die ursprüngliche Datei am alten Ort wieder her.",
+    "Un archivo cambió o se movió. Vuelve a colocar el archivo original en su lugar.",
+    "Un fichier a été modifié ou déplacé. Remettez le fichier d’origine à sa place.",
+    "Um arquivo foi alterado ou movido. Coloque o arquivo original de volta no lugar.",
+    "文件已更改或移动。请将原文件放回原位。",
+    "ファイルが変更または移動されました。元のファイルを元の場所に戻してください。"
+  ],
+  "Не удалось подготовить файлы обновления. Проверьте папку и повторите загрузку.": [
+    "Could not prepare the update files. Check the folder and download the files again.",
+    "Die Update-Dateien konnten nicht vorbereitet werden. Prüfen Sie den Ordner und laden Sie die Dateien erneut herunter.",
+    "No se pudieron preparar los archivos de actualización. Revisa la carpeta y vuelve a descargarlos.",
+    "Impossible de préparer les fichiers de mise à jour. Vérifiez le dossier et téléchargez à nouveau les fichiers.",
+    "Não foi possível preparar os arquivos de atualização. Verifique a pasta e baixe os arquivos novamente.",
+    "无法准备更新文件。请检查文件夹并重新下载。",
+    "更新ファイルを準備できませんでした。フォルダーを確認してから再度ダウンロードしてください。"
+  ],
+  "Используйте обычный файл и папку без символических ссылок.": [
+    "Use a regular file and a folder without symbolic links.",
+    "Verwenden Sie eine reguläre Datei und einen Ordner ohne symbolische Links.",
+    "Usa un archivo normal y una carpeta sin enlaces simbólicos.",
+    "Utilisez un fichier ordinaire et un dossier sans liens symboliques.",
+    "Use um arquivo comum e uma pasta sem links simbólicos.",
+    "请使用普通文件和不含符号链接的文件夹。",
+    "通常のファイルとシンボリックリンクを含まないフォルダーを使用してください。"
+  ],
+  "В этой модели Loop несовместим с LoRA, векторами и Graft.": [
+    "This model cannot combine Loop with LoRAs, control vectors or grafts.",
+    "Dieses Modell kann Loop nicht mit LoRA, Steuervektoren oder Grafts kombinieren.",
+    "Este modelo no admite Loop junto con LoRA, vectores de control o Graft.",
+    "Ce modèle ne permet pas de combiner Loop avec des LoRA, des vecteurs de contrôle ou des Grafts.",
+    "Este modelo não combina Loop com LoRA, vetores de controle ou Graft.",
+    "此模型的 Loop 无法与 LoRA、控制向量或 Graft 同时使用。",
+    "このモデルでは Loop と LoRA、制御ベクトル、Graft を併用できません。"
+  ],
+  "В модель уже встроена правка. Для LoRA выберите исходную модель.": [
+    "This model has an embedded edit. To use a LoRA, choose the original model.",
+    "Dieses Modell enthält eine Änderung. Wählen Sie für LoRA das Originalmodell.",
+    "El modelo ya tiene una modificación integrada. Para usar LoRA, elige el modelo original.",
+    "Ce modèle intègre déjà une modification. Pour utiliser un LoRA, choisissez le modèle d’origine.",
+    "Este modelo já inclui uma alteração. Para usar LoRA, escolha o modelo original.",
+    "此模型已内置修改。要使用 LoRA，请选择原始模型。",
+    "このモデルは変更済みです。LoRA を使うには元のモデルを選択してください。"
+  ],
+  "Тип файла в каталоге не соответствует компоненту.": [
+    "The catalog file type does not match the component.",
+    "Der Dateityp im Katalog passt nicht zur Komponente.",
+    "El tipo de archivo del catálogo no coincide con el componente.",
+    "Le type du fichier dans le catalogue ne correspond pas au composant.",
+    "O tipo de arquivo do catálogo não corresponde ao componente.",
+    "目录中的文件类型与组件不匹配。",
+    "カタログのファイル形式がコンポーネントと一致しません。"
+  ],
+  "Для драфтера выберите DSpine или DMTP и файл этой модели.": [
+    "Select DSpine or DMTP and the matching drafter file.",
+    "Wählen Sie DSpine oder DMTP und die passende Drafter-Datei.",
+    "Elige DSpine o DMTP y el archivo de borrador correspondiente.",
+    "Sélectionnez DSpine ou DMTP et le fichier de brouillon correspondant.",
+    "Selecione DSpine ou DMTP e o arquivo de rascunho correspondente.",
+    "请选择 DSpine 或 DMTP 以及对应的草稿模型文件。",
+    "DSpine または DMTP と対応するドラフトモデルのファイルを選択してください。"
+  ],
+  "Выберите файл вектора управления.": [
+    "Choose a control vector file.",
+    "Wählen Sie eine Steuervektordatei.",
+    "Elige un archivo de vectores de control.",
+    "Sélectionnez un fichier de vecteurs de contrôle.",
+    "Escolha um arquivo de vetores de controle.",
+    "请选择控制向量文件。",
+    "制御ベクトルのファイルを選択してください。"
+  ],
+  "Сбросить коэффициент": [
+    "Reset scale",
+    "Faktor zurücksetzen",
+    "Restablecer escala",
+    "Réinitialiser le facteur",
+    "Redefinir escala",
+    "重置系数",
+    "倍率をリセット"
+  ],
+  "Изменить диапазон": [
+    "Edit layer range",
+    "Schichtbereich ändern",
+    "Editar intervalo de capas",
+    "Modifier la plage de couches",
+    "Editar intervalo de camadas",
+    "更改层范围",
+    "レイヤー範囲を変更"
+  ],
+  "Коэффициент": [
+    "Scale",
+    "Faktor",
+    "Escala",
+    "Facteur",
+    "Escala",
+    "系数",
+    "倍率"
+  ],
+  "Имя Graft": [
+    "Graft name",
+    "Graft-Name",
+    "Nombre del Graft",
+    "Nom du Graft",
+    "Nome do Graft",
+    "Graft 名称",
+    "Graft 名"
+  ],
+  "Файлы модели": [
+    "Model files",
+    "Modelldateien",
+    "Archivos del modelo",
+    "Fichiers du modèle",
+    "Arquivos do modelo",
+    "模型文件",
+    "モデルファイル"
+  ],
+  "Укажите уникальное имя без знака равенства.": [
+    "Enter a unique name without an equals sign.",
+    "Geben Sie einen eindeutigen Namen ohne Gleichheitszeichen ein.",
+    "Escribe un nombre único sin el signo igual.",
+    "Saisissez un nom unique sans signe égal.",
+    "Digite um nome único sem o sinal de igual.",
+    "请输入不含等号的唯一名称。",
+    "等号を含まない一意の名前を入力してください。"
+  ],
+  "Выберите файл без запятой в пути.": [
+    "Choose a file with no commas in its path.",
+    "Wählen Sie eine Datei ohne Komma im Pfad.",
+    "Elige un archivo sin comas en la ruta.",
+    "Choisissez un fichier dont le chemin ne contient pas de virgule.",
+    "Escolha um arquivo sem vírgulas no caminho.",
+    "请选择路径中没有逗号的文件。",
+    "パスにカンマを含まないファイルを選択してください。"
+  ],
+  "При 1 используется исходная сила. При 0 файл загружается без применения.": [
+    "Use 1 for full strength. With 0, the server loads the file and leaves it inactive.",
+    "1 steht für volle Stärke. Bei 0 lädt der Server die Datei, lässt sie aber inaktiv.",
+    "Usa 1 para aplicar el efecto completo. Con 0, el servidor carga el archivo sin aplicarlo.",
+    "Utilisez 1 pour le plein effet. Avec 0, le serveur charge le fichier sans l’appliquer.",
+    "Use 1 para o efeito completo. Com 0, o servidor carrega o arquivo sem aplicá-lo.",
+    "1 表示原始强度。设为 0 时，服务器加载文件但不应用。",
+    "1 は元の強度です。0 ではファイルを読み込んでも適用しません。"
+  ],
+  "Использовать по умолчанию": [
+    "Set as default",
+    "Als Standard verwenden",
+    "Usar de forma predeterminada",
+    "Définir par défaut",
+    "Usar como padrão",
+    "设为默认值",
+    "既定に設定"
+  ],
+  "Снять выбор по умолчанию": [
+    "Clear default",
+    "Standardauswahl aufheben",
+    "Quitar valor predeterminado",
+    "Effacer le choix par défaut",
+    "Remover padrão",
+    "清除默认值",
+    "既定の設定を解除"
+  ],
+  "Выберите тип компонента и его файл. Для другой версии модели смените саму модель.": [
+    "Choose a component type and its file. For a different model checkpoint, change the base model.",
+    "Wählen Sie Komponententyp und Datei. Wechseln Sie für einen anderen Checkpoint das Basismodell.",
+    "Elige el tipo de componente y su archivo. Para usar otro punto de control, cambia el modelo base.",
+    "Choisissez le type de composant et son fichier. Pour un autre point de contrôle, changez de modèle de base.",
+    "Escolha o tipo de componente e o arquivo. Para usar outro checkpoint, mude o modelo base.",
+    "请选择组件类型和文件。如需更换模型检查点，请更改基础模型。",
+    "コンポーネントの種類とファイルを選択します。別のチェックポイントを使う場合は基本モデルを変更してください。"
+  ],
+  "Введите два номера через пробел. Первый слой от 1, последний не меньше первого.": [
+    "Separate two layer numbers with a space. The first must be at least 1. The last must be at least the first.",
+    "Zwei Zahlen mit Leerzeichen trennen. Die erste muss mindestens 1 sein, die zweite mindestens so groß wie die erste.",
+    "Separa dos números con un espacio. El primero debe ser al menos 1 y el último no puede ser menor.",
+    "Séparez deux numéros par un espace. Le premier vaut au moins 1, le dernier au moins autant que le premier.",
+    "Separe dois números com um espaço. O primeiro deve ser pelo menos 1 e o último não pode ser menor.",
+    "用空格分隔两个层号。起始层至少为 1，结束层不得小于起始层。",
+    "層番号を空白で区切って入力します。開始層は 1 以上、終了層は開始層以上です。"
+  ],
+  "Введите два номера через пробел, например 2 8. Диапазон включает оба слоя и действует на все векторы.": [
+    "Enter two layer numbers separated by a space, such as 2 8. All vectors use this range, including both end layers.",
+    "Zwei Nummern mit Leerzeichen eingeben, z. B. 2 8. Der Bereich gilt für alle Vektoren und schließt beide Grenzen ein.",
+    "Separa los números con un espacio, por ejemplo 2 8. El intervalo incluye ambos extremos y se aplica a todos los vectores.",
+    "Séparez les numéros par un espace, par exemple 2 8. La plage inclut les deux bornes et concerne tous les vecteurs.",
+    "Separe os números com um espaço, como 2 8. O intervalo inclui os dois limites e vale para todos os vetores.",
+    "用空格分隔两个层号，例如 2 8。范围包含两端的层，适用于所有向量。",
+    "例のように空白で区切って入力します「2 8」。両端の層を含み、すべてのベクトルに適用されます。"
+  ],
+  "Оригинал на английском": [
+    "Original in English",
+    "Englisches Original",
+    "Original en inglés",
+    "Original en anglais",
+    "Original em inglês",
+    "英文原文",
+    "英語の原文"
+  ],
+  "Папка для профилей и загрузок": [
+    "Store profiles and downloads in this folder.",
+    "Profile und Downloads in diesem Ordner speichern.",
+    "Guarda los perfiles y las descargas en esta carpeta.",
+    "Enregistrer les profils et les téléchargements dans ce dossier.",
+    "Guardar os perfis e as transferências nesta pasta.",
+    "在此文件夹中保存配置和下载的文件。",
+    "このフォルダーにプロファイルとダウンロードしたファイルを保存します。"
+  ],
+  "Язык интерфейса и справки. Для языка системы укажите system.": [
+    "Set the language for the interface and help. Use system for the system language.",
+    "Sprache für Oberfläche und Hilfe festlegen. Mit system die Systemsprache verwenden.",
+    "Elige el idioma de la interfaz y la ayuda. Usa system para el idioma del sistema.",
+    "Choisir la langue de l’interface et de l’aide. Utiliser system pour la langue du système.",
+    "Escolher o idioma da interface e da ajuda. Usar system para o idioma do sistema.",
+    "设置界面和帮助的语言。选择 system 可使用系统语言。",
+    "画面とヘルプの言語を設定します。システムの言語を使うには system を指定します。"
+  ],
+  "Тема окна. Для темы системы укажите system.": [
+    "Set the window theme. Use system for the system theme.",
+    "Fensterdesign festlegen. Mit system das Systemdesign verwenden.",
+    "Elige el tema de la ventana. Usa system para el tema del sistema.",
+    "Choisir le thème de la fenêtre. Utiliser system pour le thème du système.",
+    "Escolher o tema da janela. Usar system para o tema do sistema.",
+    "设置窗口主题。选择 system 可使用系统主题。",
+    "ウィンドウのテーマを設定します。システムのテーマを使うには system を指定します。"
+  ],
+  "Проверить окно, сохранить снимки в указанной папке и выйти.": [
+    "Test the window. Save screenshots in this folder. Then exit.",
+    "Fenster testen, Bildschirmfotos in diesem Ordner speichern und beenden.",
+    "Prueba la ventana, guarda las capturas en esta carpeta y cierra la aplicación.",
+    "Tester la fenêtre, enregistrer les captures dans ce dossier et quitter.",
+    "Testar a janela, guardar as capturas nesta pasta e sair.",
+    "测试窗口，将截图保存到此文件夹，然后退出。",
+    "ウィンドウをテストし、指定したフォルダーにスクリーンショットを保存して終了します。"
+  ],
+  "Использовать программную отрисовку для диагностики.": [
+    "Use software rendering for diagnostics.",
+    "Für die Diagnose die Softwaredarstellung verwenden.",
+    "Usa la renderización por software para el diagnóstico.",
+    "Utiliser le rendu logiciel pour le diagnostic.",
+    "Usar a renderização por software para o diagnóstico.",
+    "使用软件渲染进行诊断。",
+    "診断にソフトウェアレンダリングを使用します。"
+  ],
+  "Показать версию приложения и выйти.": [
+    "Show the application version and exit.",
+    "Anwendungsversion anzeigen und beenden.",
+    "Muestra la versión de la aplicación y sale.",
+    "Afficher la version de l’application et quitter.",
+    "Mostrar a versão da aplicação e sair.",
+    "显示应用版本并退出。",
+    "アプリのバージョンを表示して終了します。"
+  ],
+  "Показать эту справку и выйти.": [
+    "Show this help and exit.",
+    "Diese Hilfe anzeigen und beenden.",
+    "Muestra esta ayuda y sale.",
+    "Afficher cette aide et quitter.",
+    "Mostrar esta ajuda e sair.",
+    "显示此帮助并退出。",
+    "このヘルプを表示して終了します。"
+  ],
+  "Неизвестный параметр или пропущено значение": [
+    "Unknown option or missing value",
+    "Unbekannte Option oder fehlender Wert",
+    "Opción desconocida o valor ausente",
+    "Option inconnue ou valeur manquante",
+    "Opção desconhecida ou valor em falta",
+    "选项未知或缺少参数值",
+    "不明なオプションか値がありません"
+  ],
+  "Не удалось открыть графическую сессию.": [
+    "Cannot start a graphical session.",
+    "Die grafische Sitzung kann nicht gestartet werden.",
+    "No se pudo iniciar una sesión gráfica.",
+    "Impossible de démarrer une session graphique.",
+    "Não foi possível iniciar uma sessão gráfica.",
+    "无法启动图形会话。",
+    "グラフィカルセッションを開始できませんでした。"
+  ],
+  "Не удалось создать окно приложения.": [
+    "Cannot create the application window.",
+    "Das Anwendungsfenster kann nicht erstellt werden.",
+    "No se pudo crear la ventana de la aplicación.",
+    "Impossible de créer la fenêtre de l’application.",
+    "Não foi possível criar a janela da aplicação.",
+    "无法创建应用窗口。",
+    "アプリのウィンドウを作成できませんでした。"
+  ],
+  "К описанию параметра": [
+    "Back to option details",
+    "Zurück zur Option",
+    "Volver a la descripción",
+    "Revenir à la description",
+    "Voltar à descrição",
+    "返回选项说明",
+    "設定の説明に戻る"
+  ],
+  "Не удалось открыть папку данных. Проверьте путь и права на чтение и запись.": [
+    "Cannot open the data folder. Check the path and your read and write permissions.",
+    "Der Datenordner lässt sich nicht öffnen. Prüfen Sie den Pfad und Ihre Lese- und Schreibrechte.",
+    "No se puede abrir la carpeta de datos. Comprueba la ruta y los permisos de lectura y escritura.",
+    "Impossible d’ouvrir le dossier de données. Vérifiez le chemin et vos droits de lecture et d’écriture.",
+    "Não foi possível abrir a pasta de dados. Verifique o caminho e as permissões de leitura e gravação.",
+    "无法打开数据文件夹。请检查路径和读写权限。",
+    "データフォルダーを開けません。パスと読み書きの権限を確認してください。"
+  ],
+  "Не удалось загрузить настройки. Проверьте доступ к файлу. Если он повреждён, восстановите его из резервной копии.": [
+    "Cannot load settings. Check that you can read the file. If it is damaged, restore it from a backup.",
+    "Die Einstellungen lassen sich nicht laden. Prüfen Sie, ob Sie die Datei lesen können. Falls sie beschädigt ist, stellen Sie sie aus einer Sicherung wieder her.",
+    "No se puede cargar la configuración. Comprueba que tienes acceso al archivo. Si está dañado, restáuralo desde una copia de seguridad.",
+    "Impossible de charger les paramètres. Vérifiez que vous pouvez lire le fichier. S’il est endommagé, restaurez-le à partir d’une sauvegarde.",
+    "Não foi possível carregar as configurações. Verifique se você pode ler o arquivo. Se estiver danificado, restaure-o a partir de um backup.",
+    "无法加载设置。请检查文件的读取权限。如果文件已损坏，请从备份恢复。",
+    "設定を読み込めません。ファイルの読み取り権限を確認してください。ファイルが破損している場合はバックアップから復元してください。"
+  ],
+  "В загруженном пакете сервера отсутствуют или не совпадают файлы. Проверьте обновления и скачайте пакет заново.": [
+    "The downloaded server package has missing or mismatched files. Check for updates and download it again.",
+    "Im heruntergeladenen Serverpaket fehlen Dateien oder sie stimmen nicht überein. Suchen Sie nach Updates und laden Sie das Paket erneut herunter.",
+    "Faltan archivos en el paquete del servidor o no coinciden. Busca actualizaciones y vuelve a descargarlo.",
+    "Des fichiers du paquet serveur sont absents ou ne correspondent pas. Recherchez les mises à jour et téléchargez de nouveau le paquet.",
+    "Há arquivos ausentes ou incorretos no pacote do servidor. Verifique se há atualizações e baixe o pacote novamente.",
+    "下载的服务器安装包中文件缺失或不匹配。请检查更新并重新下载安装包。",
+    "ダウンロードしたサーバーパッケージに不足または不一致のファイルがあります。更新を確認し、もう一度ダウンロードしてください。"
+  ],
+  "Не удалось распаковать сервер. Проверьте архив, место на диске и права на запись.": [
+    "Could not unpack the server. Check the archive, free disk space and write permissions.",
+    "Der Server konnte nicht entpackt werden. Prüfen Sie Archiv, freien Speicher und Schreibrechte.",
+    "No se pudo descomprimir el servidor. Comprueba el archivo, el espacio libre y los permisos de escritura.",
+    "Impossible de décompresser le serveur. Vérifiez l’archive, l’espace libre et les droits d’écriture.",
+    "Não foi possível extrair o servidor. Verifique o arquivo, o espaço livre e as permissões de gravação.",
+    "无法解压服务器。请检查压缩包、可用磁盘空间和写入权限。",
+    "サーバーを展開できません。アーカイブ、ディスクの空き容量、書き込み権限を確認してください。"
+  ],
+  "Файлы сервера не совпадают со списком в SHA256SUMS.txt. Установите сервер в отдельную пустую папку.": [
+    "Server files do not match SHA256SUMS.txt. Install the server in a separate empty folder.",
+    "Die Serverdateien stimmen nicht mit SHA256SUMS.txt überein. Installieren Sie den Server in einem separaten leeren Ordner.",
+    "Los archivos del servidor no coinciden con SHA256SUMS.txt. Instala el servidor en otra carpeta vacía.",
+    "Les fichiers du serveur ne correspondent pas à SHA256SUMS.txt. Installez le serveur dans un autre dossier vide.",
+    "Os arquivos do servidor não correspondem a SHA256SUMS.txt. Instale o servidor em outra pasta vazia.",
+    "服务器文件与 SHA256SUMS.txt 不一致。请将服务器安装到单独的空文件夹中。",
+    "サーバーファイルが SHA256SUMS.txt と一致しません。別の空のフォルダーにサーバーをインストールしてください。"
+  ],
+  "Не удалось запустить ninfer-serve. Проверьте рабочую папку и права на запуск.": [
+    "Could not start ninfer-serve. Check the working folder and execute permissions.",
+    "ninfer-serve konnte nicht gestartet werden. Prüfen Sie das Arbeitsverzeichnis und die Ausführungsrechte.",
+    "No se pudo iniciar ninfer-serve. Comprueba la carpeta de trabajo y los permisos de ejecución.",
+    "Impossible de lancer ninfer-serve. Vérifiez le dossier de travail et les droits d’exécution.",
+    "Não foi possível iniciar ninfer-serve. Verifique a pasta de trabalho e as permissões de execução.",
+    "无法启动 ninfer-serve。请检查工作文件夹和执行权限。",
+    "ninfer-serve を起動できません。作業フォルダーと実行権限を確認してください。"
+  ],
+  "Не удалось запустить ninfer-calibrate. Проверьте наличие файла и права на запуск.": [
+    "Could not start ninfer-calibrate. Check that the file exists and you can run it.",
+    "ninfer-calibrate konnte nicht gestartet werden. Prüfen Sie, ob die Datei vorhanden ist und Sie sie ausführen dürfen.",
+    "No se pudo iniciar ninfer-calibrate. Comprueba que el archivo existe y que puedes ejecutarlo.",
+    "Impossible de lancer ninfer-calibrate. Vérifiez que le fichier existe et que vous pouvez l’exécuter.",
+    "Não foi possível iniciar ninfer-calibrate. Verifique se o arquivo existe e se você pode executá-lo.",
+    "无法启动 ninfer-calibrate。请检查文件是否存在以及是否有执行权限。",
+    "ninfer-calibrate を起動できません。ファイルの有無と実行権限を確認してください。"
+  ],
+  "Процесс ещё завершается. Дождитесь остановки и повторите действие.": [
+    "The process is still shutting down. Wait for it to stop and try again.",
+    "Der Prozess wird noch beendet. Warten Sie auf das Ende und versuchen Sie es erneut.",
+    "El proceso aún se está cerrando. Espera a que termine y vuelve a intentarlo.",
+    "Le processus s’arrête. Attendez la fin de l’arrêt et réessayez.",
+    "O processo ainda está sendo encerrado. Aguarde o término e tente novamente.",
+    "进程正在退出。请等待进程结束后重试。",
+    "プロセスを終了しています。終了後にもう一度お試しください。"
+  ],
+  "В этом выпуске нет пакета сервера для вашей системы.": [
+    "This release has no server package for your system.",
+    "Diese Version enthält kein Serverpaket für Ihr System.",
+    "Esta versión no incluye un paquete de servidor para tu sistema.",
+    "Cette version ne propose aucun paquet serveur pour votre système.",
+    "Esta versão não tem pacote de servidor para seu sistema.",
+    "此版本没有适用于您系统的服务器安装包。",
+    "このリリースにはお使いのシステム用のサーバーパッケージがありません。"
+  ],
+  "Дождитесь готовности сервера.": [
+    "Wait until the server is ready.",
+    "Warten Sie, bis der Server bereit ist.",
+    "Espera a que el servidor esté listo.",
+    "Attendez que le serveur soit prêt.",
+    "Aguarde até o servidor estar pronto.",
+    "请等待服务器就绪。",
+    "サーバーの準備が整うまでお待ちください。"
+  ],
+  "Дождитесь завершения передачи файлов.": [
+    "Wait for the file transfer to finish.",
+    "Warten Sie, bis die Dateiübertragung abgeschlossen ist.",
+    "Espera a que termine la transferencia de archivos.",
+    "Attendez la fin du transfert de fichiers.",
+    "Aguarde o fim da transferência de arquivos.",
+    "请等待文件传输完成。",
+    "ファイルの転送が完了するまでお待ちください。"
+  ],
+  "Укажите полный путь к папке. Корень диска использовать нельзя.": [
+    "Enter a full folder path. You cannot use the root of a drive.",
+    "Geben Sie einen vollständigen Ordnerpfad an. Das Stammverzeichnis ist nicht zulässig.",
+    "Indica la ruta completa de la carpeta. La raíz de la unidad no es válida.",
+    "Indiquez le chemin complet du dossier. La racine du disque est interdite.",
+    "Informe o caminho completo da pasta. A raiz da unidade não é válida.",
+    "请输入完整的文件夹路径，不能使用磁盘根目录。",
+    "フォルダーのフルパスを入力してください。ドライブのルートは指定できません。"
+  ],
+  "Выберите пустую папку.": [
+    "Choose an empty folder.",
+    "Wählen Sie einen leeren Ordner.",
+    "Elige una carpeta vacía.",
+    "Sélectionnez un dossier vide.",
+    "Escolha uma pasta vazia.",
+    "请选择空文件夹。",
+    "空のフォルダーを選んでください。"
+  ],
+  "Выберите отдельную папку вне папки сервера.": [
+    "Choose a separate folder outside the server folder.",
+    "Wählen Sie einen separaten Ordner außerhalb des Serverordners.",
+    "Elige una carpeta fuera de la carpeta del servidor.",
+    "Choisissez un autre dossier en dehors du dossier du serveur.",
+    "Escolha uma pasta fora da pasta do servidor.",
+    "请选择服务器文件夹以外的独立文件夹。",
+    "サーバーフォルダーの外にある別のフォルダーを選んでください。"
+  ],
+  "Для переноса нужна отдельная папка сервера без символических ссылок.": [
+    "To move the server, use a dedicated server folder without symbolic links.",
+    "Zum Verschieben benötigen Sie einen eigenen Serverordner ohne symbolische Links.",
+    "Para mover el servidor, usa una carpeta exclusiva sin enlaces simbólicos.",
+    "Pour déplacer le serveur, utilisez un dossier dédié sans liens symboliques.",
+    "Para mover o servidor, use uma pasta exclusiva sem links simbólicos.",
+    "移动服务器需要使用不含符号链接的独立服务器文件夹。",
+    "移動にはシンボリックリンクを含まない専用のサーバーフォルダーが必要です。"
+  ],
+  "Сначала проверьте наличие обновлений сервера.": [
+    "Check for server updates first.",
+    "Suchen Sie zuerst nach Serverupdates.",
+    "Primero busca actualizaciones del servidor.",
+    "Recherchez d’abord les mises à jour du serveur.",
+    "Primeiro, verifique se há atualizações do servidor.",
+    "请先检查服务器更新。",
+    "先にサーバーの更新を確認してください。"
+  ],
+  "Исходная папка изменилась во время переноса. Лаунчер её не удалял.": [
+    "The source folder changed during the move. The launcher did not remove it.",
+    "Der Quellordner wurde beim Verschieben geändert. Der Launcher hat ihn nicht gelöscht.",
+    "La carpeta de origen cambió durante el traslado. El lanzador no la eliminó.",
+    "Le dossier source a changé pendant le déplacement. Le lanceur ne l’a pas supprimé.",
+    "A pasta de origem mudou durante a transferência. O inicializador não a excluiu.",
+    "移动过程中源文件夹发生了变化。启动器未删除该文件夹。",
+    "移動中に移動元のフォルダーが変更されました。ランチャーは削除していません。"
+  ],
+  "Пакеты сервера доступны для Windows x64 и Linux x64.": [
+    "Server packages are available for Windows x64 and Linux x64.",
+    "Serverpakete sind für Windows x64 und Linux x64 verfügbar.",
+    "Los paquetes de servidor están disponibles para Windows x64 y Linux x64.",
+    "Les paquets serveur sont disponibles pour Windows x64 et Linux x64.",
+    "Há pacotes de servidor para Windows x64 e Linux x64.",
+    "服务器安装包适用于 Windows x64 和 Linux x64。",
+    "サーバーパッケージは Windows x64 と Linux x64 で利用できます。"
+  ],
+  "Порт уже занят. Выберите другой номер или освободите порт и повторите запуск.": [
+    "This port is in use. Choose another number or free the port and try again.",
+    "Der Port ist belegt. Wählen Sie eine andere Nummer oder geben Sie den Port frei und starten Sie erneut.",
+    "El puerto está ocupado. Elige otro número o libera el puerto y vuelve a iniciar el servidor.",
+    "Ce port est occupé. Choisissez un autre numéro ou libérez le port et réessayez.",
+    "A porta está em uso. Escolha outro número ou libere a porta e tente novamente.",
+    "端口已被占用。请选择其他端口号，或释放端口后重试。",
+    "ポートは使用中です。別の番号を選ぶか、ポートを解放してから再試行してください。"
+  ],
+  "Система запретила использовать этот порт. Выберите другой номер.": [
+    "The system denied access to this port. Choose another number.",
+    "Das System verweigert den Zugriff auf diesen Port. Wählen Sie eine andere Nummer.",
+    "El sistema ha denegado el acceso a este puerto. Elige otro número.",
+    "Le système refuse l’accès à ce port. Choisissez un autre numéro.",
+    "O sistema negou acesso a esta porta. Escolha outro número.",
+    "系统拒绝访问此端口。请选择其他端口号。",
+    "このポートへのアクセスが拒否されました。別の番号を選んでください。"
+  ],
+  "Адрес недоступен на этом компьютере. Для локального запуска укажите 127.0.0.1.": [
+    "This address is unavailable on this computer. Use 127.0.0.1 for local access.",
+    "Die Adresse ist auf diesem Computer nicht verfügbar. Verwenden Sie für lokalen Zugriff 127.0.0.1.",
+    "La dirección no está disponible en este equipo. Usa 127.0.0.1 para el acceso local.",
+    "Cette adresse est indisponible sur cet ordinateur. Utilisez 127.0.0.1 pour un accès local.",
+    "O endereço não está disponível neste computador. Use 127.0.0.1 para acesso local.",
+    "此计算机上无法使用该地址。如需本地访问，请使用 127.0.0.1。",
+    "このコンピューターではこのアドレスを使用できません。ローカル接続には 127.0.0.1 を指定してください。"
+  ],
+  "Укажите IP-адрес или имя компьютера без протокола и порта.": [
+    "Enter an IP address or host name without a protocol or port.",
+    "Geben Sie eine IP-Adresse oder einen Hostnamen ohne Protokoll und Port ein.",
+    "Escribe una dirección IP o un nombre de equipo sin protocolo ni puerto.",
+    "Indiquez une adresse IP ou un nom d’hôte sans protocole ni port.",
+    "Insira um endereço IP ou nome de host sem protocolo nem porta.",
+    "请输入 IP 地址或主机名，不要包含协议和端口。",
+    "プロトコルとポートを除いた IP アドレスまたはホスト名を入力してください。"
+  ],
+  "Для API и метрик нужны разные порты. Укажите 0 в поле порта метрик, чтобы отключить отдельный порт.": [
+    "API and metrics ports must differ. Set the metrics port to 0 to disable the separate port.",
+    "API und Metriken brauchen verschiedene Ports. Mit 0 deaktivieren Sie den separaten Metrikport.",
+    "La API y las métricas requieren puertos distintos. Usa 0 para desactivar el puerto de métricas independiente.",
+    "Les ports de l’API et des métriques doivent être différents. Réglez le port des métriques sur 0 pour désactiver le port séparé.",
+    "A API e as métricas precisam de portas diferentes. Use 0 na porta de métricas para desativar a porta separada.",
+    "API 和指标必须使用不同的端口。将指标端口设为 0 可关闭独立端口。",
+    "API とメトリクスには異なるポートが必要です。メトリクス専用ポートを無効にするには 0 を指定してください。"
+  ],
+  "Не удалось открыть порт. Проверьте адрес сервера и номер порта.": [
+    "Could not open the port. Check the server address and port number.",
+    "Der Port konnte nicht geöffnet werden. Prüfen Sie Serveradresse und Portnummer.",
+    "No se pudo abrir el puerto. Comprueba la dirección del servidor y el número de puerto.",
+    "Impossible d’ouvrir le port. Vérifiez l’adresse du serveur et le numéro de port.",
+    "Não foi possível abrir a porta. Verifique o endereço do servidor e o número da porta.",
+    "无法打开端口。请检查服务器地址和端口号。",
+    "ポートを開けませんでした。サーバーアドレスとポート番号を確認してください。"
+  ],
+  "Закройте другой лаунчер или сервер, который использует эту папку. Проверьте права доступа.": [
+    "Close the other launcher or server using this folder. Check folder permissions.",
+    "Schließen Sie den anderen Launcher oder Server, der diesen Ordner verwendet. Prüfen Sie die Zugriffsrechte.",
+    "Cierra el otro lanzador o servidor que usa esta carpeta. Comprueba los permisos de acceso.",
+    "Fermez l’autre lanceur ou serveur qui utilise ce dossier. Vérifiez les droits d’accès.",
+    "Feche o outro inicializador ou servidor que usa esta pasta. Verifique as permissões de acesso.",
+    "请关闭正在使用此文件夹的其他启动器或服务器，并检查访问权限。",
+    "このフォルダーを使用中の別のランチャーまたはサーバーを終了し、アクセス権を確認してください。"
+  ],
+  "Выберите одно из доступных значений.": [
+    "Select one of the available values.",
+    "Wählen Sie einen der verfügbaren Werte.",
+    "Elige uno de los valores disponibles.",
+    "Sélectionnez une des valeurs proposées.",
+    "Selecione um dos valores disponíveis.",
+    "请选择一个可用值。",
+    "指定可能な値を選択してください。"
+  ],
+  "Загрузить обновление": [
+    "Download update",
+    "Update laden",
+    "Descargar actualización",
+    "Télécharger la mise à jour",
+    "Baixar atualização",
+    "下载更新",
+    "更新をダウンロード"
+  ],
+  "Загружать обновления лаунчера автоматически": [
+    "Download launcher updates automatically",
+    "Launcher-Updates automatisch laden",
+    "Descargar automáticamente las actualizaciones del lanzador",
+    "Télécharger automatiquement les mises à jour du lanceur",
+    "Baixar atualizações do inicializador automaticamente",
+    "自动下载启动器更新",
+    "ランチャーの更新を自動でダウンロード"
+  ],
+  "Установка при следующем запуске приложения": [
+    "Installs the next time you open the app",
+    "Installation beim nächsten App-Start",
+    "Se instalará al volver a abrir la aplicación",
+    "Installation au prochain démarrage de l’application",
+    "Instalação ao abrir o aplicativo novamente",
+    "下次启动应用时安装",
+    "次回のアプリ起動時にインストール"
+  ],
+  "Подпись обновления недействительна. Файл отклонён.": [
+    "Invalid update signature. The file was rejected.",
+    "Ungültige Signatur. Die Datei wurde abgelehnt.",
+    "Firma de actualización no válida. Se rechazó el archivo.",
+    "Signature de mise à jour non valide. Fichier refusé.",
+    "Assinatura da atualização inválida. Arquivo rejeitado.",
+    "更新签名无效。已拒绝此文件。",
+    "更新の署名が無効なため、ファイルを拒否しました。"
+  ],
+  "Не удалось подготовить обновление лаунчера. Проверьте папку и место на диске.": [
+    "Could not prepare the launcher update. Check the folder and free space.",
+    "Launcher-Update fehlgeschlagen. Prüfen Sie Ordner und Speicherplatz.",
+    "No se pudo preparar la actualización. Comprueba la carpeta y el espacio disponible.",
+    "Impossible de préparer la mise à jour. Vérifiez le dossier et l’espace disponible.",
+    "Falha ao preparar a atualização. Verifique a pasta e o espaço livre.",
+    "无法准备启动器更新。请检查文件夹和可用空间。",
+    "ランチャーの更新を準備できません。フォルダーと空き容量を確認してください。"
+  ],
+  "Нет подписанного пакета для этой системы": [
+    "No signed package for this system",
+    "Kein signiertes Paket für dieses System",
+    "No hay un paquete firmado para este sistema",
+    "Aucun paquet signé pour ce système",
+    "Nenhum pacote assinado para este sistema",
+    "没有适用于此系统的已签名软件包",
+    "このシステム用の署名済みパッケージはありません"
+  ],
+  "Сбой обновления. Восстановлена предыдущая версия лаунчера.": [
+    "Update failed. Restored the previous launcher version.",
+    "Update fehlgeschlagen. Vorherige Launcher-Version wiederhergestellt.",
+    "Error de actualización. Se restauró la versión anterior del lanzador.",
+    "Échec de la mise à jour. La version précédente du lanceur a été restaurée.",
+    "Falha na atualização. A versão anterior do inicializador foi restaurada.",
+    "更新失败。已恢复之前的启动器版本。",
+    "更新に失敗したため、ランチャーを以前のバージョンに戻しました。"
+  ],
+  "Проверена подпись издателя": [
+    "Publisher signature verified",
+    "Herausgebersignatur geprüft",
+    "Firma del editor verificada",
+    "Signature de l’éditeur vérifiée",
+    "Assinatura do editor verificada",
+    "已验证发布者签名",
+    "発行元の署名を確認済み"
+  ],
+  "Локальная сборка": [
+    "Local build",
+    "Lokaler Build",
+    "Compilación local",
+    "Version locale",
+    "Compilação local",
+    "本地构建",
+    "ローカルビルド"
+  ],
+  "Проверьте поддержку параметра в этой версии сервера.": [
+    "Check whether this server version supports the setting.",
+    "Prüfen Sie, ob diese Serverversion die Einstellung unterstützt.",
+    "Comprueba si esta versión del servidor admite el ajuste.",
+    "Vérifiez que cette version du serveur accepte ce réglage.",
+    "Verifique se esta versão do servidor aceita a configuração.",
+    "请检查此版本的服务器是否支持该设置。",
+    "このサーバーのバージョンが設定に対応しているか確認してください。"
+  ],
+  "Эти настройки отличаются от справки сервера. Запуск может завершиться ошибкой.": [
+    "These settings differ from the server help. The server might fail to start.",
+    "Diese Einstellungen weichen von der Serverhilfe ab. Der Start kann fehlschlagen.",
+    "Estos ajustes difieren de la ayuda del servidor. El inicio podría fallar.",
+    "Ces réglages diffèrent de l’aide du serveur. Le démarrage risque d’échouer.",
+    "Estas configurações diferem da ajuda do servidor. A inicialização pode falhar.",
+    "这些设置与服务器帮助中的说明不符，可能导致启动失败。",
+    "これらの設定はサーバーのヘルプと異なります。起動に失敗する可能性があります。"
+  ],
+  "Изменился формат параметра": [
+    "Option format changed",
+    "Optionsformat geändert",
+    "Cambió el formato de la opción",
+    "Format de l’option modifié",
+    "Formato da opção alterado",
+    "参数格式已更改",
+    "設定の形式が変わりました"
+  ],
+  "Черновые токены": [
+    "Draft tokens",
+    "Entwurfstokens",
+    "Tokens de borrador",
+    "Jetons de brouillon",
+    "Tokens de rascunho",
+    "草稿令牌",
+    "ドラフトトークン"
+  ],
+  "Сколько токенов драфтер предлагает за один шаг.": [
+    "Number of tokens the drafter proposes per step.",
+    "Anzahl der Tokens, die das Entwurfsmodell pro Schritt vorschlägt.",
+    "Cuántos tokens propone el modelo borrador en cada paso.",
+    "Nombre de jetons proposés par le modèle de brouillon à chaque étape.",
+    "Quantos tokens o modelo de rascunho propõe por etapa.",
+    "草稿模型每一步提出的令牌数量。",
+    "ドラフトモデルが各ステップで提案するトークン数です。"
+  ],
+  "Способ черновой генерации": [
+    "Drafting method",
+    "Entwurfsverfahren",
+    "Método de borrador",
+    "Méthode de brouillon",
+    "Método de rascunho",
+    "草稿生成方式",
+    "ドラフト生成方式"
+  ],
+  "Метод зависит от модели и доступных компонентов.": [
+    "Available methods depend on the model and its components.",
+    "Die verfügbaren Verfahren hängen vom Modell und seinen Komponenten ab.",
+    "Los métodos disponibles dependen del modelo y sus componentes.",
+    "Les méthodes disponibles dépendent du modèle et de ses composants.",
+    "Os métodos disponíveis dependem do modelo e dos componentes.",
+    "可用方式取决于模型及其组件。",
+    "選べる方式はモデルとその構成によって異なります。"
+  ],
+  "Драфтер не подходит к этой модели.": [
+    "This drafter does not match the model.",
+    "Dieses Entwurfsmodell passt nicht zum Modell.",
+    "El modelo borrador no corresponde al modelo elegido.",
+    "Ce modèle de brouillon ne correspond pas au modèle choisi.",
+    "O modelo de rascunho não é compatível com o modelo escolhido.",
+    "草稿模型与所选模型不匹配。",
+    "ドラフトモデルが選択したモデルに合いません。"
+  ],
+  "Исходный контекст": [
+    "Native context",
+    "Natives Kontextfenster",
+    "Contexto nativo",
+    "Contexte natif",
+    "Contexto nativo",
+    "原生上下文",
+    "元のコンテキスト"
+  ],
+  "Укажите число запросов вручную.": [
+    "Set the request count manually.",
+    "Geben Sie die Anzahl der Anfragen ein.",
+    "Indica el número de solicitudes.",
+    "Indiquez le nombre de requêtes.",
+    "Defina o número de solicitações.",
+    "请手动设置请求数。",
+    "リクエスト数を指定してください。"
+  ],
+  "В этой модели нет модуля обработки изображений.": [
+    "This model has no vision component.",
+    "Dieses Modell hat kein Bildmodul.",
+    "Este modelo no tiene módulo de visión.",
+    "Ce modèle ne contient pas de module de vision.",
+    "Este modelo não tem módulo de visão.",
+    "此模型没有视觉组件。",
+    "このモデルには画像処理機能がありません。"
+  ],
+  "Выберите доступный способ черновой генерации.": [
+    "Choose a supported drafting method.",
+    "Wählen Sie ein unterstütztes Entwurfsverfahren.",
+    "Elige un método de borrador compatible.",
+    "Choisissez une méthode de brouillon compatible.",
+    "Escolha um método de rascunho compatível.",
+    "请选择支持的草稿生成方式。",
+    "対応するドラフト生成方式を選択してください。"
+  ],
+  "Выберите доступный формат KV.": [
+    "Choose a supported KV format.",
+    "Wählen Sie ein unterstütztes KV-Format.",
+    "Elige un formato KV compatible.",
+    "Choisissez un format KV compatible.",
+    "Escolha um formato KV compatível.",
+    "请选择支持的 KV 格式。",
+    "対応する KV 形式を選択してください。"
+  ],
+  "Параметр несовместим с моделью.": [
+    "This setting is incompatible with the model.",
+    "Diese Einstellung ist mit dem Modell nicht kompatibel.",
+    "Este ajuste no es compatible con el modelo.",
+    "Ce réglage est incompatible avec le modèle.",
+    "Esta opção é incompatível com o modelo.",
+    "此设置与模型不兼容。",
+    "この設定はモデルに対応していません。"
+  ],
+  "Максимум": [
+    "Maximum",
+    "Maximum",
+    "Máximo",
+    "Maximum",
+    "Máximo",
+    "最大值",
+    "最大値"
+  ],
+  "Обучена на контексте до": [
+    "Training context up to",
+    "Trainingskontext bis",
+    "Contexto de entrenamiento hasta",
+    "Contexte d’entraînement maximal",
+    "Contexto de treinamento até",
+    "训练上下文上限",
+    "学習時のコンテキスト上限"
+  ],
+  "Сервер уменьшит блок до": [
+    "Server caps the chunk at",
+    "Server begrenzt den Block auf",
+    "El servidor limita el bloque a",
+    "Le serveur limite le bloc à",
+    "O servidor limita o bloco a",
+    "服务器会将块大小限制为",
+    "サーバーでのブロック上限"
+  ],
+  "Минимум для модели": [
+    "Model minimum",
+    "Minimum für das Modell",
+    "Mínimo del modelo",
+    "Minimum du modèle",
+    "Mínimo do modelo",
+    "模型最小值",
+    "モデルの最小値"
+  ],
+  "Сервер сам выбирает блок до": [
+    "Server selects a chunk up to",
+    "Server wählt Blockgröße bis",
+    "El servidor elige bloques de hasta",
+    "Le serveur choisit un bloc de taille maximale",
+    "O servidor escolhe blocos de até",
+    "服务器自动选择块大小，上限为",
+    "サーバーが選ぶブロックの上限"
+  ],
+  "Недоступно": [
+    "Unavailable",
+    "Nicht verfügbar",
+    "No disponible",
+    "Indisponible",
+    "Indisponível",
+    "不可用",
+    "利用不可"
+  ],
+  "Выберите папку с файлом ninfer-serve.": [
+    "Choose the folder that contains ninfer-serve.",
+    "Wählen Sie den Ordner mit der Datei ninfer-serve aus.",
+    "Elige la carpeta que contiene ninfer-serve.",
+    "Sélectionnez le dossier qui contient ninfer-serve.",
+    "Selecione a pasta que contém o arquivo ninfer-serve.",
+    "请选择包含 ninfer-serve 的文件夹。",
+    "ninfer-serve があるフォルダーを選択してください。"
+  ],
+  "Не удалось проверить версию сервера. Проверьте права на запуск ninfer-serve.": [
+    "Could not check the server version. Check permission to run ninfer-serve.",
+    "Die Serverversion konnte nicht geprüft werden. Prüfen Sie die Ausführungsrechte für ninfer-serve.",
+    "No se pudo comprobar la versión del servidor. Comprueba los permisos para ejecutar ninfer-serve.",
+    "Impossible de vérifier la version du serveur. Vérifiez les droits d’exécution de ninfer-serve.",
+    "Não foi possível verificar a versão do servidor. Verifique a permissão para executar ninfer-serve.",
+    "无法检查服务器版本。请检查是否有权限运行 ninfer-serve。",
+    "サーバーのバージョンを確認できません。ninfer-serve の実行権限を確認してください。"
+  ],
+  "Версия сервера изменилась во время переноса.": [
+    "The server version changed during the transfer.",
+    "Die Serverversion hat sich während der Übertragung geändert.",
+    "La versión del servidor cambió durante la transferencia.",
+    "La version du serveur a changé pendant le transfert.",
+    "A versão do servidor mudou durante a transferência.",
+    "传输过程中服务器版本已更改。",
+    "転送中にサーバーのバージョンが変わりました。"
+  ],
   "Нет данных о нагрузке": [
     "Load data unavailable",
     "Keine Lastdaten",
@@ -124,6 +1096,96 @@
     "Modelo indisponível. Consulte o registo.",
     "模型不可用。请查看日志。",
     "モデルを利用できません。ログを確認してください。"
+  ],
+  "Папка": [
+    "Folder",
+    "Ordner",
+    "Carpeta",
+    "Dossier",
+    "Pasta",
+    "文件夹",
+    "フォルダー"
+  ],
+  "Файл": [
+    "File",
+    "Datei",
+    "Archivo",
+    "Fichier",
+    "Arquivo",
+    "文件",
+    "ファイル"
+  ],
+  "Путь": [
+    "Path",
+    "Pfad",
+    "Ruta",
+    "Chemin",
+    "Caminho",
+    "路径",
+    "パス"
+  ],
+  "Ключ": [
+    "Key",
+    "Schlüssel",
+    "Clave",
+    "Clé",
+    "Chave",
+    "密钥",
+    "キー"
+  ],
+  "Имя": [
+    "Name",
+    "Name",
+    "Nombre",
+    "Nom",
+    "Nome",
+    "名称",
+    "名前"
+  ],
+  "Размер": [
+    "Size",
+    "Größe",
+    "Tamaño",
+    "Taille",
+    "Tamanho",
+    "大小",
+    "サイズ"
+  ],
+  "Текст": [
+    "Text",
+    "Text",
+    "Texto",
+    "Texte",
+    "Texto",
+    "文本",
+    "テキスト"
+  ],
+  "МГц": [
+    "MHz",
+    "MHz",
+    "MHz",
+    "MHz",
+    "MHz",
+    "MHz",
+    "MHz"
+  ],
+  "Отдельный порт для проверки состояния и чтения метрик.": [
+    "An extra port for health checks and metrics.",
+    "Zusätzlicher Port für Status und Metriken.",
+    "Puerto adicional para comprobar el estado y leer métricas.",
+    "Port supplémentaire pour l’état et les métriques.",
+    "Porta extra para verificar o estado e ler métricas.",
+    "用于健康检查和指标的独立端口。",
+    "稼働状況の確認とメトリクス取得に使う専用ポートです。"
+  ],
+  "Сколько моделей держать в памяти одновременно. 0 снимает ограничение.": [
+    "Models to keep loaded at once. Set 0 for no limit.",
+    "Gleichzeitig geladene Modelle. 0 hebt das Limit auf.",
+    "Modelos en memoria a la vez. Usa 0 para quitar el límite.",
+    "Modèles chargés à la fois. Indiquez 0 pour supprimer la limite.",
+    "Modelos carregados ao mesmo tempo. Use 0 para remover o limite.",
+    "同时加载的模型数。设为 0 表示不限制。",
+    "同時に読み込むモデル数です。0 で制限を解除します。"
   ],
   "Файлы настроек": [
     "Configuration files",
@@ -593,6 +1655,24 @@
     "重置所有参数",
     "全設定をリセット"
   ],
+  "Перезапуск сервера…": [
+    "Restarting server…",
+    "Server startet neu…",
+    "Reiniciando servidor…",
+    "Redémarrage du serveur…",
+    "Reiniciando servidor…",
+    "正在重启服务器…",
+    "サーバーを再起動中…"
+  ],
+  "Сервер останавливается": [
+    "Server stopping",
+    "Server wird gestoppt",
+    "Deteniendo servidor",
+    "Arrêt du serveur",
+    "Parando servidor",
+    "正在停止服务器",
+    "サーバーを停止中"
+  ],
   "Сервер остановлен": [
     "Server stopped",
     "Server gestoppt",
@@ -854,6 +1934,24 @@
     "服务器运行中",
     "サーバー稼働中"
   ],
+  "Отменить запуск": [
+    "Cancel start",
+    "Start abbrechen",
+    "Cancelar inicio",
+    "Annuler le démarrage",
+    "Cancelar início",
+    "取消启动",
+    "起動をキャンセル"
+  ],
+  "Запуск процесса…": [
+    "Starting process…",
+    "Prozess startet…",
+    "Iniciando proceso…",
+    "Démarrage du processus…",
+    "Iniciando processo…",
+    "正在启动进程…",
+    "プロセスを起動中…"
+  ],
   "Сервер запускается": [
     "Server starting",
     "Server startet",
@@ -863,14 +1961,32 @@
     "服务器启动中",
     "サーバー起動中"
   ],
-  "При выходе несохранённые правки будут потеряны.": [
-    "Quitting discards unsaved changes.",
-    "Ungespeicherte Änderungen gehen beim Beenden verloren.",
-    "Al salir se perderán los cambios sin guardar.",
-    "Les modifications non enregistrées seront perdues.",
-    "Ao sair, as alterações não salvas serão perdidas.",
-    "退出将丢失未保存的更改。",
-    "未保存の変更は失われます。"
+  "Черновик восстановлен": [
+    "Draft restored",
+    "Entwurf wiederhergestellt",
+    "Borrador recuperado",
+    "Brouillon restauré",
+    "Rascunho restaurado",
+    "已恢复草稿",
+    "下書きを復元しました"
+  ],
+  "Не удалось записать черновик. При следующем запуске могут открыться прежние настройки.": [
+    "Could not save the draft. The launcher may reopen with your previous settings.",
+    "Der Entwurf konnte nicht gespeichert werden. Beim nächsten Start können die früheren Einstellungen erscheinen.",
+    "No se pudo guardar el borrador. Al volver a abrir la aplicación, puede que aparezca la configuración anterior.",
+    "Impossible d’enregistrer le brouillon. Au prochain démarrage, les anciens réglages pourraient réapparaître.",
+    "Não foi possível salvar o rascunho. As configurações anteriores podem voltar na próxima inicialização.",
+    "无法保存草稿。下次启动时可能会显示之前的设置。",
+    "下書きを保存できませんでした。次回の起動時に以前の設定が表示される場合があります。"
+  ],
+  "Выйти без сохранения": [
+    "Quit without saving",
+    "Ohne Speichern beenden",
+    "Salir sin guardar",
+    "Quitter sans enregistrer",
+    "Sair sem salvar",
+    "退出且不保存",
+    "保存せずに終了"
   ],
   "Остановить сервер и выйти": [
     "Stop server and quit",
@@ -1133,6 +2249,69 @@
     "设置",
     "設定"
   ],
+  "Нужно на диске": [
+    "Space needed",
+    "Platzbedarf",
+    "Espacio necesario",
+    "Espace requis",
+    "Espaço necessário",
+    "所需空间",
+    "必要な空き容量"
+  ],
+  "Свободно": [
+    "Available",
+    "Verfügbar",
+    "Disponible",
+    "Disponible",
+    "Disponível",
+    "可用空间",
+    "空き容量"
+  ],
+  "Версия изменилась. Откройте установку ещё раз.": [
+    "The version changed. Open the installer again.",
+    "Die Version hat sich geändert. Öffne die Installation erneut.",
+    "La versión ha cambiado. Vuelve a abrir la instalación.",
+    "La version a changé. Rouvrez l’installation.",
+    "A versão mudou. Abra a instalação novamente.",
+    "版本已更改。请重新打开安装窗口。",
+    "バージョンが変わりました。インストール画面を開き直してください。"
+  ],
+  "Проверка папки…": [
+    "Checking folder…",
+    "Ordner wird geprüft…",
+    "Comprobando carpeta…",
+    "Vérification du dossier…",
+    "Verificando pasta…",
+    "正在检查文件夹…",
+    "フォルダーを確認中…"
+  ],
+  "Архив уже скачан. Перед установкой проверим SHA-256.": [
+    "The archive is on disk. The launcher will check its SHA-256 before installation.",
+    "Das Archiv liegt bereits vor. Vor der Installation wird die SHA-256-Prüfsumme geprüft.",
+    "El archivo ya está descargado. Se comprobará su SHA-256 antes de la instalación.",
+    "L’archive est déjà téléchargée. Son empreinte SHA-256 sera vérifiée avant l’installation.",
+    "O arquivo já foi baixado. O SHA-256 será verificado antes da instalação.",
+    "压缩包已下载。安装前将验证 SHA-256。",
+    "アーカイブはダウンロード済みです。インストール前に SHA-256 を確認します。"
+  ],
+  "Расчёт учитывает скачанные части и временные файлы.": [
+    "The estimate accounts for saved parts and temporary files.",
+    "Die Schätzung berücksichtigt vorhandene Teile und temporäre Dateien.",
+    "El cálculo incluye las partes descargadas y los archivos temporales.",
+    "L’estimation tient compte des parties déjà téléchargées et des fichiers temporaires.",
+    "A estimativa considera as partes já baixadas e os arquivos temporários.",
+    "估算已考虑下载的部分和临时文件。",
+    "ダウンロード済みの部分と一時ファイルを考慮した見積もりです。"
+  ],
+  "Скачать и установить": [
+    "Download and install",
+    "Herunterladen und installieren",
+    "Descargar e instalar",
+    "Télécharger et installer",
+    "Baixar e instalar",
+    "下载并安装",
+    "ダウンロードしてインストール"
+  ],
   "Папка сервера": [
     "Server folder",
     "Serverordner",
@@ -1186,6 +2365,60 @@
     "Mover servidor",
     "移动服务器",
     "サーバーを移動"
+  ],
+  "Копия проверена": [
+    "Copy verified",
+    "Kopie geprüft",
+    "Copia verificada",
+    "Copie vérifiée",
+    "Cópia verificada",
+    "已验证副本",
+    "コピーを検証しました"
+  ],
+  "Перенос отложен": [
+    "Move postponed",
+    "Umzug aufgeschoben",
+    "Traslado aplazado",
+    "Déplacement reporté",
+    "Transferência adiada",
+    "迁移已推迟",
+    "移動を保留しました"
+  ],
+  "Отменить перенос": [
+    "Discard move",
+    "Umzug verwerfen",
+    "Cancelar traslado",
+    "Annuler le déplacement",
+    "Cancelar transferência",
+    "取消迁移",
+    "移動を取り消す"
+  ],
+  "Подготовить перенос": [
+    "Prepare move",
+    "Umzug vorbereiten",
+    "Preparar traslado",
+    "Préparer le déplacement",
+    "Preparar transferência",
+    "准备迁移",
+    "移動の準備"
+  ],
+  "Новая папка сервера": [
+    "New server folder",
+    "Neuer Serverordner",
+    "Nueva carpeta del servidor",
+    "Nouveau dossier du serveur",
+    "Nova pasta do servidor",
+    "新的服务器文件夹",
+    "サーバーの新しいフォルダー"
+  ],
+  "После проверки копии лаунчер запросит подтверждение переноса.": [
+    "After it checks the copy, the launcher will ask you to confirm the move.",
+    "Nach der Prüfung der Kopie werden Sie gebeten, den Umzug zu bestätigen.",
+    "Después de verificar la copia, la aplicación te pedirá que confirmes el traslado.",
+    "Après vérification de la copie, l’application vous demandera de confirmer le déplacement.",
+    "Após verificar a cópia, o aplicativo pedirá que você confirme a transferência.",
+    "检查副本后，启动器将请您确认迁移。",
+    "コピーの検証後、ランチャーが移動の確認を求めます。"
   ],
   "Перенести сервер?": [
     "Move server?",
@@ -1331,6 +2564,51 @@
     "搜索选项",
     "設定を検索"
   ],
+  "Проверено": [
+    "Checked",
+    "Geprüft",
+    "Última comprobación",
+    "Vérifié",
+    "Verificado",
+    "已检查",
+    "確認済み"
+  ],
+  "Из кэша": [
+    "Cached",
+    "Im Cache",
+    "En caché",
+    "En cache",
+    "Em cache",
+    "来自缓存",
+    "キャッシュ"
+  ],
+  "Встроенный каталог": [
+    "Built-in catalog",
+    "Mitgelieferter Katalog",
+    "Catálogo integrado",
+    "Catalogue intégré",
+    "Catálogo integrado",
+    "内置目录",
+    "内蔵カタログ"
+  ],
+  "Ещё не проверяли": [
+    "Not checked yet",
+    "Noch nicht geprüft",
+    "Sin comprobar",
+    "Pas encore vérifié",
+    "Ainda não verificado",
+    "尚未检查",
+    "未確認"
+  ],
+  "Выпусков пока нет": [
+    "No releases yet",
+    "Noch keine Version veröffentlicht",
+    "Aún no hay versiones publicadas",
+    "Aucune version publiée",
+    "Nenhuma versão publicada",
+    "暂无发行版",
+    "リリースはまだありません"
+  ],
   "Проверка версий": [
     "Update checks",
     "Updates suchen",
@@ -1421,14 +2699,23 @@
     "重新启动",
     "再起動"
   ],
-  "Изменено в профиле": [
-    "Profile edits",
-    "Profiländerungen",
-    "Cambios del perfil",
-    "Modifications du profil",
-    "Alterações no perfil",
-    "配置更改",
-    "変更した項目"
+  "В черновике": [
+    "In draft",
+    "Im Entwurf",
+    "En el borrador",
+    "Dans le brouillon",
+    "No rascunho",
+    "草稿中",
+    "下書き内"
+  ],
+  "Задано в профиле": [
+    "Set in profile",
+    "Im Profil festgelegt",
+    "Definido en el perfil",
+    "Défini dans le profil",
+    "Definido no perfil",
+    "配置中指定",
+    "プロファイルで指定"
   ],
   "GPU и CUDA": [
     "GPU and CUDA",
@@ -1510,15 +2797,6 @@
     "Recalibrar",
     "重新校准",
     "再測定"
-  ],
-  "Измерить и отправить отчёт": [
-    "Calibrate and send report",
-    "Messen und senden",
-    "Medir y enviar informe",
-    "Mesurer et envoyer",
-    "Medir e enviar",
-    "校准并发送报告",
-    "測定して送信"
   ],
   "Изображения": [
     "Images",
@@ -1610,24 +2888,6 @@
     "停止测量？",
     "測定を停止しますか？"
   ],
-  "Отправить отчёт разработчику после измерения": [
-    "Send the report to the developer after calibration",
-    "Bericht nach Messung an Entwickler senden",
-    "Enviar el informe al desarrollador tras medir",
-    "Envoyer le rapport au développeur après la mesure",
-    "Enviar relatório ao desenvolvedor após medir",
-    "测量后向开发者发送报告",
-    "測定後に開発者へレポートを送信する"
-  ],
-  "Отчёт содержит модель GPU, версии CUDA и результаты измерений. Согласие действует один раз.": [
-    "Includes GPU model, CUDA versions and measurements. Consent applies once.",
-    "GPU-Modell, CUDA-Versionen und Messwerte. Einmalige Zustimmung.",
-    "Incluye modelo de GPU, versiones CUDA y mediciones. Permiso único.",
-    "Modèle du GPU, versions CUDA et mesures. Accord pour cet envoi uniquement.",
-    "GPU, versões CUDA e medições. Consentimento único.",
-    "包含 GPU 型号、CUDA 版本及测量结果。仅此次同意。",
-    "GPU 型番、CUDA バージョン、測定値が含まれます。今回のみ同意します。"
-  ],
   "Продолжить": [
     "Continue",
     "Weiter",
@@ -1709,15 +2969,6 @@
     "N 元表",
     "N グラムテーブル"
   ],
-  "Только локально": [
-    "Local only",
-    "Nur lokal",
-    "Solo local",
-    "En local",
-    "Somente local",
-    "仅本地",
-    "ローカルのみ"
-  ],
   "Формат KV-кэша": [
     "KV cache format",
     "KV-Cacheformat",
@@ -1753,6 +3004,177 @@
     "Instalando o servidor",
     "正在安装服务器",
     "サーバーのインストール中"
+  ],
+  "Перезапуск с прежними настройками": [
+    "Restart with the previous settings",
+    "Neustart mit den bisherigen Einstellungen",
+    "Reinicio con los ajustes anteriores",
+    "Redémarrage avec les paramètres précédents",
+    "Reinício com as configurações anteriores",
+    "将使用原设置重新启动",
+    "以前の設定で再起動します"
+  ],
+  "После установки запустите сервер вручную.": [
+    "Start the server manually after installation.",
+    "Starten Sie den Server nach der Installation manuell.",
+    "Inicia el servidor manualmente después de la instalación.",
+    "Démarrez le serveur manuellement après l’installation.",
+    "Inicie o servidor manualmente após a instalação.",
+    "安装后请手动启动服务器。",
+    "インストール後にサーバーを手動で起動してください。"
+  ],
+  "Скачивание": [
+    "Downloading",
+    "Download",
+    "Descarga",
+    "Téléchargement",
+    "Download",
+    "正在下载",
+    "ダウンロード中"
+  ],
+  "Проверка SHA-256": [
+    "Checking SHA-256",
+    "SHA-256-Prüfung",
+    "Verificación SHA-256",
+    "Vérification SHA-256",
+    "Verificação SHA-256",
+    "正在验证 SHA-256",
+    "SHA-256 を確認中"
+  ],
+  "Копирование": [
+    "Copying",
+    "Kopieren",
+    "Copia",
+    "Copie",
+    "Cópia",
+    "正在复制",
+    "コピー中"
+  ],
+  "Распаковано": [
+    "Extracted",
+    "Entpackt",
+    "Descomprimido",
+    "Données extraites",
+    "Extraído",
+    "已解压",
+    "展開済み"
+  ],
+  "Сборка архива": [
+    "Joining volumes",
+    "Archiv erstellen",
+    "Unión de partes",
+    "Assemblage des parties",
+    "Junção das partes",
+    "正在合并分卷",
+    "分割ファイルを結合中"
+  ],
+  "Отмена операции…": [
+    "Cancelling…",
+    "Abbruch läuft…",
+    "Cancelando…",
+    "Annulation…",
+    "Cancelando…",
+    "正在取消…",
+    "キャンセル中…"
+  ],
+  "Завершение загрузки": [
+    "Finishing download",
+    "Download abschließen",
+    "Finalizando la descarga",
+    "Fin du téléchargement",
+    "Concluindo o download",
+    "正在完成下载",
+    "ダウンロードを完了中"
+  ],
+  "Отменить проверку": [
+    "Cancel check",
+    "Prüfung abbrechen",
+    "Cancelar verificación",
+    "Annuler la vérification",
+    "Cancelar verificação",
+    "取消验证",
+    "確認をキャンセル"
+  ],
+  "Отменить копирование": [
+    "Cancel copy",
+    "Kopieren abbrechen",
+    "Cancelar copia",
+    "Annuler la copie",
+    "Cancelar cópia",
+    "取消复制",
+    "コピーをキャンセル"
+  ],
+  "После отмены распаковки архив придётся скачать заново.": [
+    "If you cancel extraction, you will need to download the archive again.",
+    "Wenn Sie das Entpacken abbrechen, müssen Sie das Archiv erneut herunterladen.",
+    "Si cancelas la extracción, tendrás que volver a descargar el archivo.",
+    "Si vous annulez l’extraction, vous devrez télécharger à nouveau l’archive.",
+    "Se cancelar a extração, você precisará baixar o arquivo novamente.",
+    "如果取消解压，需要重新下载安装包。",
+    "展開をキャンセルすると、アーカイブを再度ダウンロードする必要があります。"
+  ],
+  "Отменить распаковку": [
+    "Cancel extraction",
+    "Entpacken abbrechen",
+    "Cancelar extracción",
+    "Annuler l’extraction",
+    "Cancelar extração",
+    "取消解压",
+    "展開をキャンセル"
+  ],
+  "Отменить сборку": [
+    "Cancel assembly",
+    "Erstellen abbrechen",
+    "Cancelar unión",
+    "Annuler l’assemblage",
+    "Cancelar junção",
+    "取消合并",
+    "結合をキャンセル"
+  ],
+  "При отмене скачанные файлы сохранятся. При следующей попытке проверка начнётся заново.": [
+    "If you cancel, downloaded files stay on disk. The next attempt checks them again from the start.",
+    "Beim Abbruch bleiben heruntergeladene Dateien erhalten. Beim nächsten Versuch beginnt die Prüfung von vorn.",
+    "Si cancelas, se conservarán los archivos descargados. La próxima vez se verificarán desde el principio.",
+    "En cas d’annulation, les fichiers téléchargés sont conservés. La vérification reprendra depuis le début au prochain essai.",
+    "Se você cancelar, os arquivos baixados serão mantidos. Na próxima tentativa, a verificação recomeçará do início.",
+    "取消后已下载的文件会保留。下次尝试时会从头开始验证。",
+    "キャンセルしてもダウンロード済みのファイルは残ります。次回は最初から確認します。"
+  ],
+  "При отмене исходный файл сохранится. Неполная копия будет удалена.": [
+    "If you cancel, the original file stays on disk. The launcher removes the incomplete copy.",
+    "Beim Abbruch bleibt die Originaldatei erhalten. Die unvollständige Kopie wird gelöscht.",
+    "Si cancelas, se conservará el archivo original y se eliminará la copia incompleta.",
+    "En cas d’annulation, le fichier d’origine est conservé et la copie incomplète est supprimée.",
+    "Se você cancelar, o arquivo original será mantido e a cópia incompleta será excluída.",
+    "取消后会保留原始文件并删除不完整的副本。",
+    "キャンセルすると元のファイルは残り、不完全なコピーは削除されます。"
+  ],
+  "При отмене скачанные части сохранятся. При следующей попытке архив будет собран заново.": [
+    "If you cancel, the downloaded parts stay on disk. The next attempt joins them again.",
+    "Beim Abbruch bleiben die heruntergeladenen Teile erhalten. Beim nächsten Versuch wird das Archiv neu erstellt.",
+    "Si cancelas, se conservarán las partes descargadas. El próximo intento las volverá a unir.",
+    "En cas d’annulation, les parties téléchargées sont conservées. Elles seront à nouveau assemblées au prochain essai.",
+    "Se você cancelar, as partes baixadas serão mantidas. Na próxima tentativa, serão reunidas novamente.",
+    "取消后已下载的分卷会保留。下次尝试时会重新合并。",
+    "キャンセルしてもダウンロード済みの分割ファイルは残ります。次回は最初から結合します。"
+  ],
+  "Проверка…": [
+    "Checking…",
+    "Prüfung läuft…",
+    "Comprobando…",
+    "Vérification…",
+    "Verificando…",
+    "正在检查…",
+    "確認中…"
+  ],
+  "Проверка версии сервера…": [
+    "Checking server version…",
+    "Serverversion wird geprüft…",
+    "Comprobando la versión del servidor…",
+    "Vérification de la version du serveur…",
+    "Verificando a versão do servidor…",
+    "正在检查服务器版本…",
+    "サーバーのバージョンを確認中…"
   ],
   "Проверка файлов": [
     "Checking files",
@@ -1816,6 +3238,15 @@
     "Os arquivos preparados serão removidos ao sair.",
     "退出时将删除暂存的文件。",
     "終了時に一時ファイルを削除します。"
+  ],
+  "Чтобы продолжить, выберите ту же загрузку. Скачанные данные сохранятся после выхода.": [
+    "Select the same download to resume. Downloaded data stays on disk when you quit.",
+    "Wählen Sie denselben Download, um ihn fortzusetzen. Die Daten bleiben nach dem Beenden gespeichert.",
+    "Selecciona la misma descarga para reanudarla. Los datos descargados se conservan al salir.",
+    "Sélectionnez le même téléchargement pour le reprendre. Les données téléchargées sont conservées à la fermeture.",
+    "Escolha o mesmo download para continuar. Os dados baixados ficam salvos ao sair.",
+    "重新选择同一下载即可继续。退出后会保留已下载的数据。",
+    "同じダウンロードを選ぶと再開できます。終了後もダウンロード済みのデータは残ります。"
   ],
   "Отменить обновление": [
     "Discard update",
@@ -2149,6 +3580,15 @@
     "Com tabela",
     "含表格",
     "テーブル込み"
+  ],
+  "В этом каталоге обновлений не найдено": [
+    "No updates found in this catalog",
+    "Keine Updates in diesem Katalog gefunden",
+    "No se encontraron actualizaciones en este catálogo",
+    "Aucune mise à jour trouvée dans ce catalogue",
+    "Nenhuma atualização encontrada neste catálogo",
+    "此目录中未找到更新",
+    "このカタログに更新は見つかりませんでした"
   ],
   "Нет обновлений": [
     "No updates",
@@ -2572,15 +4012,6 @@
     "Estado",
     "健康状态",
     "稼働状況"
-  ],
-  "Ещё интерфейсы…": [
-    "More interfaces…",
-    "Weitere Schnittstellen…",
-    "Más interfaces…",
-    "Autres interfaces…",
-    "Mais interfaces…",
-    "更多接口…",
-    "他のインターフェース…"
   ],
   "Журнал запросов": [
     "Request log",
@@ -3167,15 +4598,6 @@
     "GPU 不可用",
     "GPU が利用できません"
   ],
-  "Ещё видеокарты…": [
-    "More GPUs…",
-    "Weitere GPUs…",
-    "Más GPU…",
-    "Autres GPU…",
-    "Mais GPUs…",
-    "更多显卡…",
-    "その他の GPU…"
-  ],
   "Несколько видеокарт": [
     "Multiple GPUs",
     "Mehrere GPUs",
@@ -3347,15 +4769,6 @@
     "校准已停止",
     "測定を停止しました"
   ],
-  "Профиль сохранён, но отправить отчёт не удалось": [
-    "Profile saved, report upload failed",
-    "Profil gespeichert, Bericht nicht gesendet",
-    "Perfil guardado, no se pudo enviar el informe",
-    "Profil enregistré, échec de l’envoi du rapport",
-    "Perfil salvo, falha ao enviar o relatório",
-    "配置已保存，报告发送失败",
-    "プロファイルは保存済みです。レポートの送信に失敗しました"
-  ],
   "Не удалось выполнить калибровку": [
     "Calibration failed",
     "Kalibrierung fehlgeschlagen",
@@ -3509,15 +4922,6 @@
     "磁盘空间不足",
     "ディスクの空き容量が不足しています"
   ],
-  "Не удалось завершить восстановление. Проверьте файлы и закройте запущенный сервер.": [
-    "Recovery could not finish. Check the files and close any running server.",
-    "Wiederherstellung fehlgeschlagen. Prüfen Sie die Dateien und beenden Sie den laufenden Server.",
-    "No se pudo completar la recuperación. Revisa los archivos y cierra el servidor si está en ejecución.",
-    "Restauration impossible. Vérifiez les fichiers et arrêtez le serveur en cours.",
-    "A recuperação não foi concluída. Verifique os arquivos e feche o servidor em execução.",
-    "无法完成恢复。请检查文件并关闭正在运行的服务器。",
-    "復元を完了できません。ファイルを確認し、実行中のサーバーを終了してください。"
-  ],
   "Закрыть": [
     "Close",
     "Schließen",
@@ -3526,15 +4930,6 @@
     "Fechar",
     "关闭",
     "閉じる"
-  ],
-  "Не удалось применить изменения сервера.": [
-    "Could not apply the server changes.",
-    "Die Änderungen am Server konnten nicht übernommen werden.",
-    "No se pudieron aplicar los cambios del servidor.",
-    "Impossible d’appliquer les modifications au serveur.",
-    "Não foi possível aplicar as alterações no servidor.",
-    "无法应用服务器更改。",
-    "サーバーの変更を適用できませんでした。"
   ],
   "Показать окно": [
     "Show window",
@@ -3779,15 +5174,6 @@
     "保留概率最高的词元，直到达到此累计概率。",
     "累積確率がこの値に達するまで、確率の高いトークンを残します。"
   ],
-  "Один шаг равен 128 токенам.": [
-    "Each step is 128 tokens.",
-    "Ein Schritt entspricht 128 Token.",
-    "Cada paso equivale a 128 tokens.",
-    "Chaque pas vaut 128 jetons.",
-    "Cada passo equivale a 128 tokens.",
-    "每步为 128 个词元。",
-    "128 トークン単位で指定します。"
-  ],
   "Общий запас токенов для всех одновременных запросов.": [
     "Total token capacity across concurrent requests.",
     "Token-Kapazität für alle gleichzeitigen Anfragen.",
@@ -3796,15 +5182,6 @@
     "Capacidade total de tokens para as solicitações simultâneas.",
     "所有并发请求共用的词元总容量。",
     "同時リクエスト全体で使用できるトークン数です。"
-  ],
-  "Доля работы для видеокарты при загрузке экспертов.": [
-    "GPU share of the work when loading experts.",
-    "GPU-Anteil an der Arbeit beim Laden der Experten.",
-    "Parte del trabajo de la GPU al cargar expertos.",
-    "Part du travail du GPU au chargement des experts.",
-    "Parcela de trabalho da GPU ao carregar especialistas.",
-    "加载专家时由显卡承担的工作比例。",
-    "エキスパートの読み込み時に GPU が担当する割合です。"
   ],
   "Выбор профиля": [
     "Choose a profile",
@@ -3905,14 +5282,14 @@
     "输入令牌",
     "トークンを入力"
   ],
-  "Только для этого сеанса. В профиле сохраняется запрос на ввод.": [
-    "Only for this session. The profile remembers to ask again.",
-    "Nur für diese Sitzung. Das Profil fragt beim nächsten Mal erneut.",
-    "Solo para esta sesión. El perfil volverá a solicitarlo.",
-    "Pour cette session uniquement. Le profil redemandera la valeur.",
-    "Só nesta sessão. O perfil pedirá o valor novamente.",
-    "仅用于本次会话。下次加载配置时将再次要求输入。",
-    "このセッションでのみ使用し、次回の起動時に再入力を求めます。"
+  "Только для этого сеанса. Введите напрямую или вставьте текст. IME отключён.": [
+    "Session only. Type directly or paste text. IME is off.",
+    "Nur für diese Sitzung. Direkt eingeben oder einfügen. IME ist aus.",
+    "Solo para esta sesión. Escribe o pega el texto. El IME está desactivado.",
+    "Pour cette session. Saisissez ou collez le texte. IME désactivé.",
+    "Só nesta sessão. Digite ou cole o texto. IME desativado.",
+    "仅用于本次会话。请直接键入或粘贴文本。输入法已停用。",
+    "このセッションのみ。直接入力するか貼り付けてください。IME は無効です。"
   ],
   "Убрать из профиля": [
     "Remove from profile",
@@ -3922,5 +5299,1328 @@
     "Remover do perfil",
     "从配置移除",
     "プロファイルから削除"
+  ],
+  "Выбор папки недоступен. Введите полный путь к папке.": [
+    "The folder picker is unavailable. Enter the full folder path.",
+    "Die Ordnerauswahl ist nicht verfügbar. Gib den vollständigen Ordnerpfad ein.",
+    "El selector de carpetas no está disponible. Escribe la ruta completa de la carpeta.",
+    "Sélection de dossier indisponible. Saisissez le chemin complet du dossier.",
+    "Seletor de pastas indisponível. Insira o caminho completo da pasta.",
+    "无法打开文件夹选择器。请输入文件夹的完整路径。",
+    "フォルダーを選択できません。フォルダーのフルパスを入力してください。"
+  ],
+  "Выбор файла недоступен. Введите полный путь к файлу.": [
+    "The file picker is unavailable. Enter the full file path.",
+    "Die Dateiauswahl ist nicht verfügbar. Gib den vollständigen Dateipfad ein.",
+    "El selector de archivos no está disponible. Escribe la ruta completa del archivo.",
+    "Sélection de fichier indisponible. Saisissez le chemin complet du fichier.",
+    "Seletor de arquivos indisponível. Insira o caminho completo do arquivo.",
+    "无法打开文件选择器。请输入文件的完整路径。",
+    "ファイルを選択できません。ファイルのフルパスを入力してください。"
+  ],
+  "Заменить существующий файл?": [
+    "Replace the existing file?",
+    "Vorhandene Datei ersetzen?",
+    "¿Reemplazar el archivo existente?",
+    "Remplacer le fichier existant ?",
+    "Substituir o arquivo existente?",
+    "要替换现有文件吗？",
+    "既存のファイルを置き換えますか？"
+  ],
+  "Отчёт разработчику": [
+    "Report for the developer",
+    "Bericht für den Entwickler",
+    "Informe para el desarrollador",
+    "Rapport pour le développeur",
+    "Relatório para o desenvolvedor",
+    "发给开发者的报告",
+    "開発者へのレポート"
+  ],
+  "Разработчик сможет использовать результаты для встроенных профилей GPU.": [
+    "The developer can use these results to improve built-in GPU profiles.",
+    "Der Entwickler kann die Ergebnisse für die integrierten GPU-Profile verwenden.",
+    "El desarrollador podrá usar los resultados para mejorar los perfiles de GPU integrados.",
+    "Le développeur pourra utiliser les résultats pour améliorer les profils GPU intégrés.",
+    "O desenvolvedor poderá usar os resultados para melhorar os perfis de GPU integrados.",
+    "开发者可使用这些结果改进内置 GPU 配置。",
+    "開発者は測定結果を内蔵 GPU プロファイルの改善に利用できます。"
+  ],
+  "В отчёте нет UUID, путей и запросов. Сервис использует IP-адрес для ограничения частоты отправки.": [
+    "The report excludes UUIDs, paths and requests. The service uses your IP address to limit submission frequency.",
+    "Der Bericht enthält keine UUIDs, Pfade oder Anfragen. Der Dienst nutzt die IP-Adresse, um die Anzahl der Einsendungen zu begrenzen.",
+    "El informe no incluye UUID, rutas ni solicitudes. El servicio usa tu dirección IP para limitar la frecuencia de envío.",
+    "Le rapport exclut les UUID, chemins et requêtes. Le service utilise votre adresse IP pour limiter la fréquence des envois.",
+    "O relatório não contém UUIDs, caminhos ou solicitações. O serviço usa o endereço IP para limitar a frequência dos envios.",
+    "报告不包含 UUID、路径或请求。服务使用 IP 地址限制提交频率。",
+    "UUID、パス、リクエストは含まれません。サービスは送信頻度の制限に IP アドレスを使用します。"
+  ],
+  "В отчёт входят характеристики GPU, версии CUDA и NInfer-all, замеры и выбранные алгоритмы.": [
+    "Includes GPU specifications, CUDA and NInfer-all versions, measurements and selected algorithms.",
+    "Enthalten sind GPU-Daten, CUDA- und NInfer-all-Versionen, Messwerte und ausgewählte Algorithmen.",
+    "Incluye las características de la GPU, las versiones de CUDA y NInfer-all, las mediciones y los algoritmos elegidos.",
+    "Il contient les caractéristiques du GPU, les versions de CUDA et de NInfer-all, les mesures et les algorithmes retenus.",
+    "Inclui especificações da GPU, versões do CUDA e do NInfer-all, medições e algoritmos escolhidos.",
+    "报告包含 GPU 参数、CUDA 和 NInfer-all 版本、测量结果及所选算法。",
+    "GPU の仕様、CUDA と NInfer-all のバージョン、測定値、選択したアルゴリズムを含みます。"
+  ],
+  "Измерено настроек": [
+    "Settings measured",
+    "Geprüfte Einstellungen",
+    "Ajustes medidos",
+    "Paramètres mesurés",
+    "Ajustes medidos",
+    "已测设置数",
+    "測定した設定数"
+  ],
+  "Размер отчёта": [
+    "Report size",
+    "Berichtsgröße",
+    "Tamaño del informe",
+    "Taille du rapport",
+    "Tamanho do relatório",
+    "报告大小",
+    "レポートサイズ"
+  ],
+  "Профиль сохранён на компьютере": [
+    "Profile saved on this computer",
+    "Profil auf diesem Computer gespeichert",
+    "Perfil guardado en este equipo",
+    "Profil enregistré sur cet ordinateur",
+    "Perfil salvo neste computador",
+    "配置已保存在此计算机上",
+    "プロファイルをこのコンピューターに保存しました"
+  ],
+  "Получение отчёта не подтверждено": [
+    "Report delivery not confirmed",
+    "Empfang des Berichts nicht bestätigt",
+    "Recepción del informe sin confirmar",
+    "Réception du rapport non confirmée",
+    "Recebimento do relatório não confirmado",
+    "尚未确认收到报告",
+    "レポートの受領を確認できませんでした"
+  ],
+  "Отчёт принят": [
+    "Report accepted",
+    "Bericht angenommen",
+    "Informe aceptado",
+    "Rapport accepté",
+    "Relatório aceito",
+    "报告已接收",
+    "レポートが受理されました"
+  ],
+  "Отчёт готов к просмотру": [
+    "Report ready for review",
+    "Bericht zur Prüfung bereit",
+    "Informe listo para revisar",
+    "Rapport prêt à consulter",
+    "Relatório pronto para revisão",
+    "报告可供查看",
+    "レポートを確認できます"
+  ],
+  "Отправка отчёта…": [
+    "Sending report…",
+    "Bericht wird gesendet…",
+    "Enviando informe…",
+    "Envoi du rapport…",
+    "Enviando relatório…",
+    "正在发送报告…",
+    "レポートを送信中…"
+  ],
+  "Повторить отправку": [
+    "Retry sending",
+    "Erneut senden",
+    "Reintentar envío",
+    "Renvoyer le rapport",
+    "Tentar novamente",
+    "重新发送",
+    "再送信"
+  ],
+  "Отправить отчёт": [
+    "Send report",
+    "Bericht senden",
+    "Enviar informe",
+    "Envoyer le rapport",
+    "Enviar relatório",
+    "发送报告",
+    "レポートを送信"
+  ],
+  "Оставить на компьютере": [
+    "Keep local",
+    "Nur lokal behalten",
+    "Guardar solo aquí",
+    "Garder en local",
+    "Manter só aqui",
+    "仅保留在本机",
+    "ローカルにのみ保存"
+  ],
+  "Завершить без повтора": [
+    "Finish without retrying",
+    "Ohne Wiederholung beenden",
+    "Finalizar sin reintentar",
+    "Terminer sans réessayer",
+    "Concluir sem repetir",
+    "结束且不重试",
+    "再試行せずに終了"
+  ],
+  "Показать JSON": [
+    "Show JSON",
+    "JSON anzeigen",
+    "Mostrar JSON",
+    "Afficher le JSON",
+    "Mostrar JSON",
+    "显示 JSON",
+    "JSON を表示"
+  ],
+  "Отчёт можно будет проверить до отправки.": [
+    "You can review the report before sending it.",
+    "Sie können den Bericht vor dem Senden prüfen.",
+    "Podrás revisar el informe antes de enviarlo.",
+    "Vous pourrez vérifier le rapport avant l’envoi.",
+    "Você poderá revisar o relatório antes de enviá-lo.",
+    "发送前可先查看报告。",
+    "送信前にレポートを確認できます。"
+  ],
+  "Подготовить отчёт для просмотра без отправки": [
+    "Prepare a report for review without sending it",
+    "Bericht zur Prüfung erstellen, ohne ihn zu senden",
+    "Preparar un informe para revisarlo sin enviarlo",
+    "Préparer un rapport pour le consulter sans l’envoyer",
+    "Preparar relatório para revisão sem enviá-lo",
+    "生成报告以供查看，暂不发送",
+    "送信せずに確認用のレポートを作成"
+  ],
+  "Профиль сохранён, но подготовить отчёт не удалось": [
+    "Profile saved. Could not prepare the report.",
+    "Profil gespeichert. Bericht konnte nicht erstellt werden.",
+    "Perfil guardado. No se pudo preparar el informe.",
+    "Profil enregistré. Impossible de préparer le rapport.",
+    "Perfil salvo. Não foi possível preparar o relatório.",
+    "配置已保存，但无法生成报告。",
+    "プロファイルを保存しましたが、レポートは作成できませんでした。"
+  ],
+  "Для предпросмотра отчёта нужен сервер с поддержкой --print-report.": [
+    "Report preview requires a server that supports --print-report.",
+    "Die Vorschau benötigt einen Server mit Unterstützung für --print-report.",
+    "La vista previa requiere un servidor compatible con --print-report.",
+    "L’aperçu nécessite un serveur qui prend en charge --print-report.",
+    "A prévia requer um servidor compatível com --print-report.",
+    "预览报告需要支持 --print-report 的服务器。",
+    "プレビューには --print-report に対応したサーバーが必要です。"
+  ],
+  "К отчёту": [
+    "Back to report",
+    "Zum Bericht",
+    "Volver al informe",
+    "Au rapport",
+    "Voltar ao relatório",
+    "返回报告",
+    "レポートに戻る"
+  ],
+  "Ответ в чате": [
+    "Chat Completions",
+    "Chatantwort",
+    "Respuesta de chat",
+    "Réponse du chat",
+    "Resposta no chat",
+    "聊天补全",
+    "チャットの回答"
+  ],
+  "Создать ответ": [
+    "Responses",
+    "Antwort erstellen",
+    "Crear respuesta",
+    "Créer une réponse",
+    "Criar resposta",
+    "创建回答",
+    "回答を作成"
+  ],
+  "Сообщения": [
+    "Messages",
+    "Nachrichten",
+    "Mensajes",
+    "Messages",
+    "Mensagens",
+    "消息",
+    "メッセージ"
+  ],
+  "Решения OpenAI": [
+    "OpenAI Decisions",
+    "OpenAI-Entscheidungen",
+    "Decisiones OpenAI",
+    "Décisions OpenAI",
+    "Decisões OpenAI",
+    "OpenAI 决策",
+    "OpenAI の判断"
+  ],
+  "Решение AnyJev": [
+    "AnyJev Decide",
+    "AnyJev-Entscheidung",
+    "Decisión AnyJev",
+    "Décision AnyJev",
+    "Decisão AnyJev",
+    "AnyJev 决策",
+    "AnyJev の判断"
+  ],
+  "Дополнение текста": [
+    "Completions",
+    "Textergänzungen",
+    "Completar texto",
+    "Compléter le texte",
+    "Completar texto",
+    "文本补全",
+    "テキスト補完"
+  ],
+  "Сжать контекст": [
+    "Compact",
+    "Kontext kürzen",
+    "Reducir contexto",
+    "Réduire le contexte",
+    "Reduzir contexto",
+    "压缩上下文",
+    "文脈を圧縮"
+  ],
+  "Отменить ответ": [
+    "Cancel",
+    "Antwort abbrechen",
+    "Cancelar respuesta",
+    "Annuler la réponse",
+    "Cancelar resposta",
+    "取消回答",
+    "回答を中止"
+  ],
+  "Ответить сейчас": [
+    "Answer now",
+    "Jetzt antworten",
+    "Responder ahora",
+    "Répondre maintenant",
+    "Responder agora",
+    "立即回答",
+    "今すぐ回答"
+  ],
+  "Статистика AnyJev": [
+    "AnyJev Stats",
+    "AnyJev-Statistik",
+    "Estadísticas AnyJev",
+    "Statistiques AnyJev",
+    "Estatísticas AnyJev",
+    "AnyJev 统计",
+    "AnyJev の統計"
+  ],
+  "Продолжить текст": [
+    "Completion",
+    "Text fortsetzen",
+    "Continuar texto",
+    "Continuer le texte",
+    "Continuar texto",
+    "续写文本",
+    "続きを生成"
+  ],
+  "Разбить на токены": [
+    "Tokenize",
+    "In Token zerlegen",
+    "Dividir en tokens",
+    "Découper en jetons",
+    "Dividir em tokens",
+    "分词",
+    "トークンに分割"
+  ],
+  "Текст из токенов": [
+    "Detokenize",
+    "Text aus Token",
+    "Tokens a texto",
+    "Jetons en texte",
+    "Tokens em texto",
+    "还原文本",
+    "テキストに戻す"
+  ],
+  "Применить шаблон": [
+    "Apply template",
+    "Vorlage anwenden",
+    "Aplicar plantilla",
+    "Appliquer le modèle",
+    "Aplicar modelo",
+    "应用模板",
+    "テンプレートを適用"
+  ],
+  "Ранжирование": [
+    "Rerank",
+    "Rangfolge",
+    "Clasificación",
+    "Classement",
+    "Classificação",
+    "重排序",
+    "再順位付け"
+  ],
+  "Ранжировать": [
+    "Reranking",
+    "Neu ordnen",
+    "Reordenar",
+    "Reclasser",
+    "Reordenar",
+    "重新排序",
+    "並べ替え"
+  ],
+  "Решения": [
+    "Decisions",
+    "Entscheidungen",
+    "Decisiones",
+    "Décisions",
+    "Decisões",
+    "决策",
+    "判断"
+  ],
+  "Веб-интерфейс": [
+    "WebUI",
+    "Weboberfläche",
+    "Interfaz web",
+    "Interface web",
+    "Interface web",
+    "网页界面",
+    "Web 画面"
+  ],
+  "Чат и ответы": [
+    "Chat & Responses",
+    "Chat & Antworten",
+    "Chat y respuestas",
+    "Chat et réponses",
+    "Chat e respostas",
+    "聊天和回答",
+    "チャットと回答"
+  ],
+  "Проверьте значение параметра.": [
+    "Check the option value.",
+    "Prüfen Sie den Optionswert.",
+    "Comprueba el valor de la opción.",
+    "Vérifiez la valeur du paramètre.",
+    "Confira o valor da opção.",
+    "请检查参数值。",
+    "設定値を確認してください。"
+  ],
+  "Укажите значение параметра.": [
+    "Enter an option value.",
+    "Geben Sie einen Optionswert ein.",
+    "Indica el valor de la opción.",
+    "Indiquez la valeur du paramètre.",
+    "Informe o valor da opção.",
+    "请输入参数值。",
+    "設定値を入力してください。"
+  ],
+  "Неизвестный параметр запуска": [
+    "Unknown launch option",
+    "Unbekannte Startoption",
+    "Opción de inicio desconocida",
+    "Option de lancement inconnue",
+    "Opção de inicialização desconhecida",
+    "未知启动参数",
+    "不明な起動オプション"
+  ],
+  "Выберите один из двух параметров.": [
+    "Choose one of these two options.",
+    "Wählen Sie eine der beiden Optionen.",
+    "Elige una de las dos opciones.",
+    "Choisissez l’une des deux options.",
+    "Escolha uma das duas opções.",
+    "请选择其中一项。",
+    "どちらか一方を選んでください。"
+  ],
+  "Проверьте сочетание параметров.": [
+    "Check the combination of options.",
+    "Prüfen Sie die Kombination der Optionen.",
+    "Comprueba la combinación de opciones.",
+    "Vérifiez la combinaison des paramètres.",
+    "Confira a combinação de opções.",
+    "请检查参数组合。",
+    "設定の組み合わせを確認してください。"
+  ],
+  "Выберите модель или задайте папку либо список моделей.": [
+    "Choose a model, a model directory or a model preset.",
+    "Wählen Sie ein Modell, ein Modellverzeichnis oder eine Modellvorgabe.",
+    "Elige un modelo, una carpeta de modelos o una lista de modelos.",
+    "Choisissez un modèle, un dossier de modèles ou une liste de modèles.",
+    "Escolha um modelo, uma pasta ou uma lista de modelos.",
+    "请选择模型、模型目录或模型预设。",
+    "モデル、モデルフォルダー、モデルのプリセットのいずれかを指定してください。"
+  ],
+  "Для маршрутизации очистите путь к отдельной модели.": [
+    "Clear the single model path to use routing.",
+    "Löschen Sie für das Routing den einzelnen Modellpfad.",
+    "Borra la ruta del modelo individual para usar el enrutador.",
+    "Effacez le chemin du modèle unique pour activer le routage.",
+    "Limpe o caminho do modelo individual para usar o roteador.",
+    "使用路由时请清空单个模型路径。",
+    "ルーティングを使うには単一モデルのパスを空にしてください。"
+  ],
+  "Укажите полный путь к существующей рабочей папке.": [
+    "Enter the full path of an existing working directory.",
+    "Geben Sie den vollständigen Pfad eines vorhandenen Arbeitsordners ein.",
+    "Indica la ruta completa de una carpeta de trabajo existente.",
+    "Indiquez le chemin complet d’un dossier de travail existant.",
+    "Informe o caminho completo de uma pasta de trabalho existente.",
+    "请填写已有工作目录的完整路径。",
+    "既存の作業フォルダーのフルパスを指定してください。"
+  ],
+  "Проверьте формат JSON в файле настроек.": [
+    "Check the JSON syntax in the configuration file.",
+    "Prüfen Sie die JSON-Syntax der Konfigurationsdatei.",
+    "Comprueba la sintaxis JSON del archivo de configuración.",
+    "Vérifiez la syntaxe JSON du fichier de configuration.",
+    "Confira a sintaxe JSON do arquivo de configuração.",
+    "请检查配置文件的 JSON 语法。",
+    "設定ファイルの JSON 構文を確認してください。"
+  ],
+  "Для экспорта выберите другой файл. Этот файл используется в профиле.": [
+    "Export to a different file. This profile uses the selected file.",
+    "Wählen Sie eine andere Exportdatei. Dieses Profil verwendet die gewählte Datei.",
+    "Exporta a otro archivo. El perfil usa el archivo seleccionado.",
+    "Choisissez un autre fichier pour l’export. Le profil utilise ce fichier.",
+    "Exporte para outro arquivo. O perfil usa o arquivo selecionado.",
+    "请选择其他导出文件。当前配置正在使用此文件。",
+    "別のファイルに書き出してください。このファイルはプロファイルで使用中です。"
+  ],
+  "Значение должно занимать одну строку.": [
+    "Enter the value on one line.",
+    "Geben Sie den Wert in einer Zeile ein.",
+    "Escribe el valor en una sola línea.",
+    "Saisissez la valeur sur une seule ligne.",
+    "Digite o valor em uma linha.",
+    "请在一行内输入值。",
+    "値は 1 行で入力してください。"
+  ],
+  "Формат настроек не позволяет сохранить это значение как текст.": [
+    "The configuration format cannot store this value as text.",
+    "Dieses Format kann den Wert nicht als Text speichern.",
+    "Este formato no permite guardar el valor como texto.",
+    "Ce format ne peut pas enregistrer cette valeur comme texte.",
+    "O formato não permite salvar esse valor como texto.",
+    "配置格式无法将此值存为文本。",
+    "この設定形式では値をテキストとして保存できません。"
+  ],
+  "Укажите полный путь к файлу модели.": [
+    "Enter the full path to the model file.",
+    "Geben Sie den vollständigen Pfad zur Modelldatei ein.",
+    "Indica la ruta completa del archivo del modelo.",
+    "Indiquez le chemin complet du fichier du modèle.",
+    "Informe o caminho completo do arquivo do modelo.",
+    "请填写模型文件的完整路径。",
+    "モデルファイルのフルパスを指定してください。"
+  ],
+  "Компонент не подходит к этой модели.": [
+    "This component is incompatible with the model.",
+    "Diese Komponente passt nicht zum Modell.",
+    "El componente no es compatible con el modelo.",
+    "Ce composant est incompatible avec le modèle.",
+    "Este componente é incompatível com o modelo.",
+    "该组件与模型不兼容。",
+    "このコンポーネントはモデルに対応していません。"
+  ],
+  "Выберите один компонент этого типа.": [
+    "Choose one component of this type.",
+    "Wählen Sie eine Komponente dieses Typs.",
+    "Elige un componente de este tipo.",
+    "Choisissez un seul composant de ce type.",
+    "Escolha um componente desse tipo.",
+    "请选择一个此类组件。",
+    "この種類のコンポーネントは 1 つ選んでください。"
+  ],
+  "Выберите таблицу n-грамм для этой модели.": [
+    "Choose the n-gram table for this model.",
+    "Wählen Sie die N-Gramm-Tabelle für dieses Modell.",
+    "Elige la tabla de n-gramas del modelo.",
+    "Choisissez la table de n-grammes du modèle.",
+    "Escolha a tabela de n-gramas do modelo.",
+    "请选择此模型的 N 元表。",
+    "このモデルの N グラム表を選んでください。"
+  ],
+  "Для этого драфтера укажите метод": [
+    "Use this method for the drafter",
+    "Methode für diesen Drafter",
+    "Método para este modelo auxiliar",
+    "Méthode pour ce modèle auxiliaire",
+    "Método para este modelo auxiliar",
+    "此草稿模型需要以下方法",
+    "このドラフトモデルで使用する方式"
+  ],
+  "Не удалось скопировать. Проверьте доступ к буферу обмена.": [
+    "Cannot copy. Check clipboard access.",
+    "Kopieren fehlgeschlagen. Prüfen Sie den Zugriff auf die Zwischenablage.",
+    "No se pudo copiar. Comprueba el acceso al portapapeles.",
+    "Copie impossible. Vérifiez l’accès au presse-papiers.",
+    "Não foi possível copiar. Confira o acesso à área de transferência.",
+    "无法复制。请检查剪贴板权限。",
+    "コピーできません。クリップボードへのアクセスを確認してください。"
+  ],
+  "Сначала завершите работу с текущим отчётом.": [
+    "Finish reviewing the current report first.",
+    "Schließen Sie zuerst den aktuellen Bericht ab.",
+    "Termina de revisar el informe actual.",
+    "Terminez d’abord la vérification du rapport actuel.",
+    "Conclua a revisão do relatório atual.",
+    "请先处理当前报告。",
+    "先に現在のレポートの確認を完了してください。"
+  ],
+  "Пути к моделям изменились. Проверьте список файлов.": [
+    "Model paths changed. Check the file list.",
+    "Modellpfade wurden geändert. Prüfen Sie die Dateiliste.",
+    "Han cambiado las rutas de los modelos. Comprueba la lista de archivos.",
+    "Les chemins des modèles ont changé. Vérifiez la liste des fichiers.",
+    "Os caminhos dos modelos mudaram. Confira a lista de arquivos.",
+    "模型路径已更改。请检查文件列表。",
+    "モデルのパスが変わりました。ファイル一覧を確認してください。"
+  ],
+  "Текст ошибки на английском": [
+    "Original error message",
+    "Originalmeldung",
+    "Error original",
+    "Message d’origine",
+    "Mensagem original",
+    "英文错误信息",
+    "英語のエラー内容"
+  ],
+  "Не удалось открыть ссылку. Проверьте браузер по умолчанию.": [
+    "Cannot open the link. Check your default browser.",
+    "Link nicht geöffnet. Prüfen Sie den Standardbrowser.",
+    "No se pudo abrir el enlace. Comprueba el navegador predeterminado.",
+    "Impossible d’ouvrir le lien. Vérifiez le navigateur par défaut.",
+    "Não foi possível abrir o link. Confira o navegador padrão.",
+    "无法打开链接。请检查默认浏览器。",
+    "リンクを開けません。既定のブラウザーを確認してください。"
+  ],
+  "Файл и вес через двоеточие": [
+    "File and weight separated by a colon",
+    "Datei und Gewicht mit Doppelpunkt",
+    "Archivo y peso separados por dos puntos",
+    "Fichier et poids séparés par deux points",
+    "Arquivo e peso separados por dois-pontos",
+    "文件和权重用冒号分隔",
+    "ファイルと重みをコロンで区切る"
+  ],
+  "Пути через запятую": [
+    "Comma-separated paths",
+    "Pfade mit Komma trennen",
+    "Rutas separadas por comas",
+    "Chemins séparés par des virgules",
+    "Caminhos separados por vírgulas",
+    "用逗号分隔路径",
+    "パスをカンマで区切る"
+  ],
+  "Первый и последний слой": [
+    "First and last layers",
+    "Erste und letzte Schicht",
+    "Primera y última capa",
+    "Première et dernière couches",
+    "Primeira e última camada",
+    "起始层和结束层",
+    "最初と最後の層"
+  ],
+  "Путь или репозиторий": [
+    "Path or repository",
+    "Pfad oder Repository",
+    "Ruta o repositorio",
+    "Chemin ou dépôt",
+    "Caminho ou repositório",
+    "路径或仓库",
+    "パスまたはリポジトリ"
+  ],
+  "Зарезервировано для файла настроек": [
+    "Reserved for the configuration file",
+    "Für die Konfigurationsdatei reserviert",
+    "Reservado para la configuración",
+    "Réservé au fichier de configuration",
+    "Reservado para o arquivo de configuração",
+    "配置文件专用",
+    "設定ファイル用に予約済み"
+  ],
+  "Отчёт ещё не готов": [
+    "The report is not ready yet",
+    "Bericht noch nicht bereit",
+    "El informe aún no está listo",
+    "Le rapport n’est pas encore prêt",
+    "O relatório ainda não está pronto",
+    "报告尚未就绪",
+    "レポートがまだ準備できていません"
+  ],
+  "Буферы в VRAM": [
+    "VRAM buffers",
+    "VRAM-Puffer",
+    "Búferes de VRAM",
+    "Tampons en VRAM",
+    "Buffers na VRAM",
+    "显存缓冲区",
+    "VRAM バッファ"
+  ],
+  "KV-кэш": [
+    "KV cache",
+    "KV-Cache",
+    "Caché KV",
+    "Cache KV",
+    "Cache KV",
+    "KV 缓存",
+    "KV キャッシュ"
+  ],
+  "Нет в отчёте": [
+    "Not reported",
+    "Keine Angabe",
+    "Sin datos",
+    "Non indiqué",
+    "Sem dados",
+    "未报告",
+    "報告なし"
+  ],
+  "Для оценки VRAM и KV-кэша нужен сервер.": [
+    "Install the server to estimate VRAM and KV cache size.",
+    "Zur Schätzung von VRAM und KV-Cache den Server installieren.",
+    "Instala el servidor para estimar la VRAM y la caché KV.",
+    "Installez le serveur pour estimer la VRAM et le cache KV.",
+    "Instale o servidor para estimar a VRAM e o cache KV.",
+    "请安装服务器以估算显存和 KV 缓存。",
+    "VRAM と KV キャッシュの見積もりにはサーバーが必要です。"
+  ],
+  "VRAM и KV-кэш · Проверка временно занимает память GPU.": [
+    "VRAM and KV cache · The estimate temporarily uses GPU memory.",
+    "VRAM und KV-Cache · Die Prüfung belegt kurzzeitig GPU-Speicher.",
+    "VRAM y caché KV · La prueba usa memoria de la GPU temporalmente.",
+    "VRAM et cache KV · Le calcul utilise temporairement la mémoire GPU.",
+    "VRAM e cache KV · O cálculo usa temporariamente a memória da GPU.",
+    "显存和 KV 缓存 · 估算会暂时占用显存。",
+    "VRAM と KV キャッシュ · 見積もり中は GPU メモリを使用します。"
+  ],
+  "Расчёт памяти": [
+    "Memory estimate",
+    "Speicherbedarf",
+    "Estimación de memoria",
+    "Estimation de mémoire",
+    "Estimativa de memória",
+    "内存估算",
+    "メモリ見積もり"
+  ],
+  "Режим запуска изменился. Проверьте параметры.": [
+    "The launch mode changed. Check the settings.",
+    "Der Startmodus hat sich geändert. Einstellungen prüfen.",
+    "Cambió el modo de inicio. Revisa los ajustes.",
+    "Le mode de démarrage a changé. Vérifiez les paramètres.",
+    "O modo de arranque mudou. Verifique as definições.",
+    "启动模式已更改。请检查设置。",
+    "起動モードが変わりました。設定を確認してください。"
+  ],
+  "Только расчёт": [
+    "Estimate only",
+    "Nur berechnen",
+    "Solo estimar",
+    "Estimation seule",
+    "Apenas estimar",
+    "仅估算",
+    "見積もりのみ"
+  ],
+  "Рассчитать память": [
+    "Estimate memory",
+    "Speicher berechnen",
+    "Estimar memoria",
+    "Estimer la mémoire",
+    "Estimar memória",
+    "估算内存",
+    "メモリを見積もる"
+  ],
+  "К запуску сервера": [
+    "Use server mode",
+    "Zum Servermodus",
+    "Ir al modo servidor",
+    "Mode serveur",
+    "Modo de servidor",
+    "切回服务器模式",
+    "サーバーモードに戻る"
+  ],
+  "Без запуска сервера и открытия порта": [
+    "No server or port will open",
+    "Kein Serverstart, kein offener Port",
+    "No inicia el servidor ni abre el puerto",
+    "Sans démarrer le serveur ni ouvrir le port",
+    "Não inicia o servidor nem abre a porta",
+    "不启动服务器，也不打开端口",
+    "サーバーは起動せず、ポートも開きません"
+  ],
+  "Для расчёта сначала остановите сервер.": [
+    "Stop the server before estimating memory.",
+    "Vor der Berechnung den Server stoppen.",
+    "Detén el servidor antes de estimar la memoria.",
+    "Arrêtez le serveur avant d’estimer la mémoire.",
+    "Pare o servidor antes de estimar a memória.",
+    "请先停止服务器，再估算内存。",
+    "メモリを見積もる前にサーバーを停止してください。"
+  ],
+  "Идёт расчёт памяти": [
+    "Estimating memory",
+    "Speicherbedarf wird berechnet",
+    "Estimando memoria",
+    "Estimation en cours",
+    "A estimar memória",
+    "正在估算内存",
+    "メモリを見積もり中"
+  ],
+  "Остановить расчёт памяти?": [
+    "Stop the memory estimate?",
+    "Speicherberechnung stoppen?",
+    "¿Detener la estimación de memoria?",
+    "Arrêter l’estimation de mémoire ?",
+    "Parar a estimativa de memória?",
+    "要停止内存估算吗？",
+    "メモリの見積もりを停止しますか？"
+  ],
+  "Расчёт остановлен": [
+    "Memory estimate stopped",
+    "Berechnung gestoppt",
+    "Estimación detenida",
+    "Estimation arrêtée",
+    "Estimativa interrompida",
+    "内存估算已停止",
+    "メモリの見積もりを停止しました"
+  ],
+  "Расчёт завершён": [
+    "Memory estimate complete",
+    "Speicherbedarf berechnet",
+    "Estimación completada",
+    "Estimation terminée",
+    "Estimativa concluída",
+    "内存估算已完成",
+    "メモリの見積もりが完了しました"
+  ],
+  "Не удалось рассчитать память": [
+    "Memory estimate failed",
+    "Speicherberechnung fehlgeschlagen",
+    "No se pudo estimar la memoria",
+    "Échec de l’estimation de mémoire",
+    "Não foi possível estimar a memória",
+    "内存估算失败",
+    "メモリの見積もりに失敗しました"
+  ],
+  "Копировать отчёт": [
+    "Copy report",
+    "Bericht kopieren",
+    "Copiar informe",
+    "Copier le rapport",
+    "Copiar relatório",
+    "复制报告",
+    "レポートをコピー"
+  ],
+  "Токены в KV-кэше": [
+    "KV token capacity",
+    "KV-Kapazität in Token",
+    "Capacidad KV en tokens",
+    "Capacité KV en jetons",
+    "Capacidade de tokens KV",
+    "KV 缓存令牌容量",
+    "KV のトークン数"
+  ],
+  "Веса в ОЗУ": [
+    "Pinned weights in RAM",
+    "Fixierte Gewichte im RAM",
+    "Pesos fijados en RAM",
+    "Poids en RAM verrouillée",
+    "Pesos fixos na RAM",
+    "锁页内存中的权重",
+    "固定 RAM 上の重み"
+  ],
+  "Веса": [
+    "Weights",
+    "Gewichte",
+    "Pesos",
+    "Poids",
+    "Pesos",
+    "权重",
+    "重み"
+  ],
+  "Состояние": [
+    "State",
+    "Zustand",
+    "Estado",
+    "État",
+    "Estado",
+    "状态",
+    "状態"
+  ],
+  "Рабочая память": [
+    "Workspace",
+    "Arbeitsbereich",
+    "Área de trabajo",
+    "Espace de travail",
+    "Área de trabalho",
+    "工作区",
+    "作業領域"
+  ],
+  "Кэш экспертов": [
+    "Expert cache",
+    "Experten-Cache",
+    "Caché de expertos",
+    "Cache des experts",
+    "Cache de peritos",
+    "专家缓存",
+    "エキスパートキャッシュ"
+  ],
+  "Чтобы увидеть объёмы памяти, задайте --log-level info и повторите расчёт.": [
+    "Set --log-level info and repeat the estimate to see memory sizes.",
+    "Für Größenangaben --log-level info einstellen und erneut berechnen.",
+    "Para ver los tamaños, usa --log-level info y repite la estimación.",
+    "Pour afficher les volumes, choisissez --log-level info et relancez l’estimation.",
+    "Para ver os tamanhos, use --log-level info e repita a estimativa.",
+    "要查看内存用量，请设置 --log-level info 并重新估算。",
+    "メモリ量を表示するには --log-level info を指定し、再度見積もってください。"
+  ],
+  "Вывод сервера": [
+    "Server output",
+    "Serverausgabe",
+    "Salida del servidor",
+    "Sortie du serveur",
+    "Saída do servidor",
+    "服务器输出",
+    "サーバー出力"
+  ],
+  "ТиБ": [
+    "TiB",
+    "TiB",
+    "TiB",
+    "Tio",
+    "TiB",
+    "TiB",
+    "TiB"
+  ],
+  "ПиБ": [
+    "PiB",
+    "PiB",
+    "PiB",
+    "Pio",
+    "PiB",
+    "PiB",
+    "PiB"
+  ],
+  "ЭиБ": [
+    "EiB",
+    "EiB",
+    "EiB",
+    "Eio",
+    "EiB",
+    "EiB",
+    "EiB"
+  ],
+  "Для Dexter расчёт памяти недоступен.": [
+    "Memory estimates are unavailable for Dexter.",
+    "Für Dexter ist keine Speicherschätzung verfügbar.",
+    "No se puede estimar la memoria para Dexter.",
+    "Estimation de mémoire indisponible pour Dexter.",
+    "Não é possível estimar a memória para Dexter.",
+    "Dexter 不支持内存估算。",
+    "Dexter ではメモリを見積もれません。"
+  ],
+  "Подробности ошибки": [
+    "Error details",
+    "Fehlerdetails",
+    "Detalles del error",
+    "Détails de l’erreur",
+    "Detalhes do erro",
+    "错误详情",
+    "エラーの詳細"
+  ],
+  "Задать…": [
+    "Set value…",
+    "Festlegen…",
+    "Definir…",
+    "Définir…",
+    "Definir…",
+    "设置…",
+    "指定…"
+  ],
+  "Не сохранено": [
+    "Unsaved changes",
+    "Ungespeichert",
+    "Sin guardar",
+    "Non enregistré",
+    "Não salvo",
+    "未保存的更改",
+    "未保存の変更"
+  ],
+  "Нет изменений": [
+    "No changes",
+    "Keine Änderungen",
+    "Sin cambios",
+    "Aucune modification",
+    "Sem alterações",
+    "无更改",
+    "変更なし"
+  ],
+  "Вернуть сохранённое": [
+    "Revert all edits",
+    "Alle Änderungen verwerfen",
+    "Deshacer cambios",
+    "Annuler les modifications",
+    "Desfazer alterações",
+    "还原全部更改",
+    "変更をすべて戻す"
+  ],
+  "Вернуть": [
+    "Revert",
+    "Zurücksetzen",
+    "Revertir",
+    "Rétablir",
+    "Reverter",
+    "还原",
+    "元に戻す"
+  ],
+  "Параметр": [
+    "Setting",
+    "Einstellung",
+    "Parámetro",
+    "Paramètre",
+    "Parâmetro",
+    "设置项",
+    "設定項目"
+  ],
+  "Сохранено": [
+    "Saved",
+    "Gespeichert",
+    "Guardado",
+    "Enregistré",
+    "Salvo",
+    "已保存",
+    "保存済み"
+  ],
+  "Черновик": [
+    "Draft",
+    "Entwurf",
+    "Borrador",
+    "Brouillon",
+    "Rascunho",
+    "草稿",
+    "下書き"
+  ],
+  "Порядок аргументов": [
+    "Argument order",
+    "Argumentreihenfolge",
+    "Orden de los argumentos",
+    "Ordre des arguments",
+    "Ordem dos argumentos",
+    "参数顺序",
+    "引数の順序"
+  ],
+  "Не удалось сравнить с файлом настроек. Показаны все параметры профиля.": [
+    "Cannot compare with the configuration file. Showing all profile options.",
+    "Vergleich mit der Konfigurationsdatei nicht möglich. Alle Profiloptionen werden angezeigt.",
+    "No se puede comparar con el archivo de configuración. Se muestran todas las opciones del perfil.",
+    "Comparaison avec le fichier de configuration impossible. Toutes les options du profil sont affichées.",
+    "Não foi possível comparar com o arquivo de configuração. Todas as opções do perfil são exibidas.",
+    "无法与配置文件比较。已显示此配置的所有选项。",
+    "設定ファイルと比較できません。プロファイルのすべての設定を表示します。"
+  ],
+  "Сбросить раздел?": [
+    "Reset section?",
+    "Abschnitt zurücksetzen?",
+    "¿Restablecer la sección?",
+    "Réinitialiser la section ?",
+    "Redefinir seção?",
+    "重置此部分？",
+    "このセクションをリセットしますか？"
+  ],
+  "Отменить сброс": [
+    "Undo reset",
+    "Rückgängig",
+    "Deshacer",
+    "Annuler l’action",
+    "Desfazer",
+    "撤销重置",
+    "リセットを元に戻す"
+  ],
+  "Вне поиска": [
+    "Outside search",
+    "Außerhalb der Suche",
+    "Fuera de la búsqueda",
+    "Hors recherche",
+    "Fora da busca",
+    "搜索外",
+    "検索対象外"
+  ],
+  "Изменится только черновик.": [
+    "Only the draft will change.",
+    "Nur der Entwurf wird geändert.",
+    "Solo se modificará el borrador.",
+    "Seul le brouillon sera modifié.",
+    "Só o rascunho será alterado.",
+    "只会更改草稿。",
+    "変更されるのは下書きだけです。"
+  ],
+  "Файлы настроек будут отключены. Сами файлы останутся на диске.": [
+    "Configuration files will be detached. The files will stay on disk.",
+    "Die Konfigurationsdateien werden getrennt und bleiben auf dem Datenträger.",
+    "Se desvincularán los archivos de configuración. Seguirán en el disco.",
+    "Les fichiers de configuration seront dissociés et resteront sur le disque.",
+    "Os arquivos de configuração serão desvinculados e permanecerão no disco.",
+    "将取消关联配置文件。文件会保留在磁盘上。",
+    "設定ファイルのリンクを解除します。ファイルはディスクに残ります。"
+  ],
+  "После отмены сброса ключи нужно ввести заново.": [
+    "If you undo the reset, enter the keys again.",
+    "Nach dem Rückgängigmachen müssen Sie die Schlüssel erneut eingeben.",
+    "Si deshaces el cambio, tendrás que volver a introducir las claves.",
+    "Si vous annulez la réinitialisation, vous devrez saisir à nouveau les clés.",
+    "Se desfizer a redefinição, você precisará inserir as chaves novamente.",
+    "撤销重置后，需要重新输入密钥。",
+    "リセットを元に戻した場合はキーを再入力してください。"
+  ],
+  "Сброшено": [
+    "Settings reset",
+    "Zurückgesetzt",
+    "Restablecidos",
+    "Réinitialisés",
+    "Redefinidos",
+    "已重置",
+    "リセット済み"
+  ],
+  "Настройки изменились. Проверьте список ещё раз.": [
+    "Settings changed. Review the list again.",
+    "Die Einstellungen haben sich geändert. Prüfen Sie die Liste erneut.",
+    "Los ajustes han cambiado. Revisa la lista de nuevo.",
+    "Les paramètres ont changé. Vérifiez à nouveau la liste.",
+    "As configurações mudaram. Confira a lista novamente.",
+    "设置已更改。请重新检查列表。",
+    "設定が変更されました。リストをもう一度確認してください。"
+  ],
+  "Параметры файла": [
+    "File settings",
+    "Dateieinstellungen",
+    "Ajustes del archivo",
+    "Paramètres du fichier",
+    "Configurações do arquivo",
+    "文件参数",
+    "ファイルの設定"
+  ],
+  "Что изменится": [
+    "What will change",
+    "Geänderte Startoptionen",
+    "Cambios en el inicio",
+    "Modifications au démarrage",
+    "Alterações na inicialização",
+    "启动参数变更",
+    "起動設定の変更"
+  ],
+  "После импорта": [
+    "After import",
+    "Nach dem Import",
+    "Tras importar",
+    "Après importation",
+    "Após a importação",
+    "导入后",
+    "インポート後"
+  ],
+  "Заменить черновик": [
+    "Replace draft",
+    "Entwurf ersetzen",
+    "Reemplazar borrador",
+    "Remplacer le brouillon",
+    "Substituir rascunho",
+    "替换草稿",
+    "下書きを置き換える"
+  ],
+  "Ключ из файла": [
+    "Key from file",
+    "Schlüssel aus Datei",
+    "Clave del archivo",
+    "Clé du fichier",
+    "Chave do arquivo",
+    "文件中的密钥",
+    "ファイル内のキー"
+  ],
+  "Не удалось сравнить параметры запуска. Проверьте настройки в файле перед импортом.": [
+    "Cannot compare launch settings. Check the file settings before you import.",
+    "Die Startoptionen lassen sich nicht vergleichen. Prüfen Sie die Einstellungen der Datei vor dem Import.",
+    "No se pueden comparar los ajustes de inicio. Revisa los ajustes del archivo antes de importar.",
+    "Impossible de comparer les paramètres de démarrage. Vérifiez le contenu du fichier avant de l’importer.",
+    "Não foi possível comparar as configurações de inicialização. Verifique o arquivo antes de importar.",
+    "无法比较启动参数。请在导入前检查文件设置。",
+    "起動設定を比較できません。インポートする前にファイルの設定を確認してください。"
+  ],
+  "Нет параметров в файле": [
+    "No settings in the file",
+    "Keine Einstellungen in der Datei",
+    "El archivo no contiene ajustes",
+    "Aucun paramètre dans le fichier",
+    "O arquivo não contém configurações",
+    "文件中没有参数",
+    "ファイルに設定がありません"
+  ],
+  "В этой версии": [
+    "In this version",
+    "In dieser Version",
+    "En esta versión",
+    "Dans cette version",
+    "Nesta versão",
+    "此版本",
+    "このバージョン"
+  ],
+  "Режима нет в справке сервера": [
+    "Mode missing from server help",
+    "Modus fehlt in der Serverhilfe",
+    "El modo no figura en la ayuda del servidor",
+    "Mode absent de l’aide du serveur",
+    "Modo ausente na ajuda do servidor",
+    "服务器帮助中没有此模式",
+    "サーバーのヘルプにないモードです"
+  ],
+  "Синтаксис установленного сервера": [
+    "Installed server syntax",
+    "Syntax des installierten Servers",
+    "Sintaxis del servidor instalado",
+    "Syntaxe du serveur installé",
+    "Sintaxe do servidor instalado",
+    "已安装服务器的语法",
+    "インストール済みサーバーの構文"
+  ],
+  "Встроенная справка описывает другую версию сервера.": [
+    "The built-in help describes a different server version.",
+    "Die integrierte Hilfe beschreibt eine andere Serverversion.",
+    "La ayuda integrada describe otra versión del servidor.",
+    "L’aide intégrée décrit une autre version du serveur.",
+    "A ajuda integrada descreve outra versão do servidor.",
+    "内置帮助介绍的是其他版本的服务器。",
+    "組み込みヘルプは別のバージョンのサーバーについて説明しています。"
+  ],
+  "В справке сервера нет этого режима. Измените значение или сбросьте параметр.": [
+    "The server help does not list this mode. Change the value or reset the option.",
+    "In der Serverhilfe fehlt dieser Modus. Ändern Sie den Wert oder setzen Sie die Option zurück.",
+    "La ayuda del servidor no incluye este modo. Cambia el valor o restablece la opción.",
+    "Ce mode ne figure pas dans l’aide du serveur. Modifiez la valeur ou réinitialisez l’option.",
+    "A ajuda do servidor não inclui este modo. Altere o valor ou redefina a opção.",
+    "服务器帮助中没有此模式。请更改值或重置此选项。",
+    "サーバーのヘルプにこのモードはありません。値を変更するか、設定をリセットしてください。"
+  ],
+  "Задаёт сервер": [
+    "Set by the server",
+    "Vom Server festgelegt",
+    "Lo decide el servidor",
+    "Défini par le serveur",
+    "Definido pelo servidor",
+    "由服务器决定",
+    "サーバーが決定"
+  ],
+  "Обновите приложение": [
+    "Update the app",
+    "App aktualisieren",
+    "Actualiza la aplicación",
+    "Mettez à jour l’application",
+    "Atualize o aplicativo",
+    "请更新应用",
+    "アプリを更新してください"
+  ],
+  "Параметр из справки установленного сервера": [
+    "Option from the installed server’s help",
+    "Option aus der Hilfe des installierten Servers",
+    "Opción de la ayuda del servidor instalado",
+    "Option de l’aide du serveur installé",
+    "Opção da ajuda do servidor instalado",
+    "已安装服务器帮助中的选项",
+    "インストール済みサーバーのヘルプにある設定"
+  ],
+  "Для этого формата обновите приложение. Синтаксис указан в исходной справке.": [
+    "Update the app to edit this format. See the original help for the syntax.",
+    "Aktualisieren Sie die App für dieses Format. Die Syntax steht in der Originalhilfe.",
+    "Actualiza la aplicación para editar este formato. Consulta la sintaxis en la ayuda original.",
+    "Mettez à jour l’application pour modifier ce format. Consultez la syntaxe dans l’aide d’origine.",
+    "Atualize o aplicativo para editar esse formato. Veja a sintaxe na ajuda original.",
+    "请更新应用以编辑此格式。语法请参阅原始帮助。",
+    "この形式を編集するにはアプリを更新してください。構文は元のヘルプに記載されています。"
+  ],
+  "Значение проверит установленный сервер. Сброс убирает аргумент из команды.": [
+    "The installed server checks this value. Reset removes the argument from the command.",
+    "Der installierte Server prüft den Wert. Beim Zurücksetzen entfällt das Argument im Befehl.",
+    "El servidor instalado verifica este valor. Al restablecerlo se elimina el argumento del comando.",
+    "Le serveur installé vérifie cette valeur. La réinitialisation retire l’argument de la commande.",
+    "O servidor instalado verifica este valor. A redefinição remove o argumento do comando.",
+    "已安装的服务器将检查此值。重置会从命令中移除此参数。",
+    "インストール済みのサーバーが値を検証します。リセットするとコマンドから引数が削除されます。"
+  ],
+  "Включить при запуске": [
+    "Enable at startup",
+    "Beim Start aktivieren",
+    "Activar al iniciar",
+    "Activer au démarrage",
+    "Ativar ao iniciar",
+    "启动时启用",
+    "起動時に有効にする"
+  ],
+  "Выбор режима": [
+    "Mode selection",
+    "Modusauswahl",
+    "Selección de modo",
+    "Choix du mode",
+    "Seleção do modo",
+    "模式选择",
+    "モードの選択"
+  ],
+  "Целое число": [
+    "Whole number",
+    "Ganze Zahl",
+    "Número entero",
+    "Nombre entier",
+    "Número inteiro",
+    "整数",
+    "整数"
+  ],
+  "Число": [
+    "Number",
+    "Zahl",
+    "Número",
+    "Nombre",
+    "Número",
+    "数值",
+    "数値"
+  ],
+  "Поля через запятую": [
+    "Comma-separated fields",
+    "Felder mit Komma trennen",
+    "Campos separados por comas",
+    "Champs séparés par des virgules",
+    "Campos separados por vírgulas",
+    "用逗号分隔字段",
+    "項目はコンマ区切り"
+  ],
+  "Укажите целые числа от 1 через запятую, например 16,24.": [
+    "Enter whole numbers starting at 1, separated by commas, e.g. 16,24.",
+    "Ganze Zahlen ab 1 mit Kommas trennen, z. B. 16,24.",
+    "Escribe enteros a partir de 1 separados por comas, por ejemplo 16,24.",
+    "Saisissez des entiers à partir de 1 séparés par des virgules, par exemple 16,24.",
+    "Digite números inteiros a partir de 1 separados por vírgulas, por exemplo 16,24.",
+    "请输入从 1 开始的正整数，用逗号分隔，例如 16,24。",
+    "1 以上の整数をコンマで区切って入力します。例 16,24。"
+  ],
+  "Разделите доли запятыми, например 2,1. Для дробей используйте точку. Ноль допустим только в начале списка для DeepSeek-V4.1.": [
+    "Separate shares with commas, e.g. 2,1. Use a decimal point. Only the first share for DeepSeek-V4.1 can be zero.",
+    "Anteile mit Kommas trennen, z. B. 2,1. Dezimalpunkt verwenden. Nur bei DeepSeek-V4.1 darf der erste Anteil null sein.",
+    "Separa las partes con comas, por ejemplo 2,1. Usa el punto decimal. Solo la primera parte en DeepSeek-V4.1 puede ser cero.",
+    "Séparez les parts par des virgules, par exemple 2,1. Utilisez le point décimal. Seule la première part de DeepSeek-V4.1 peut être nulle.",
+    "Separe as partes por vírgulas, por exemplo 2,1. Use o ponto decimal. Só a primeira parte do DeepSeek-V4.1 pode ser zero.",
+    "用逗号分隔各份额，例如 2,1。小数用点表示。仅 DeepSeek-V4.1 的第一项可以为零。",
+    "比率はコンマで区切り、小数点にはピリオドを使います。例 2,1。ゼロにできるのは DeepSeek-V4.1 の先頭の値だけです。"
+  ],
+  "Укажите целые числа от 0 до 15 через запятую, например 4,2,0.": [
+    "Enter whole numbers from 0 to 15, separated by commas, e.g. 4,2,0.",
+    "Ganze Zahlen von 0 bis 15 mit Kommas trennen, z. B. 4,2,0.",
+    "Escribe enteros de 0 a 15 separados por comas, por ejemplo 4,2,0.",
+    "Saisissez des entiers de 0 à 15 séparés par des virgules, par exemple 4,2,0.",
+    "Digite números inteiros de 0 a 15 separados por vírgulas, por exemplo 4,2,0.",
+    "请输入 0 到 15 之间的整数，用逗号分隔，例如 4,2,0。",
+    "0 から 15 までの整数をコンマで区切って入力します。例 4,2,0。"
+  ],
+  "Проверьте имена и пределы полей. Используйте точку для дробей и запятые между полями.": [
+    "Check the field names and ranges. Use a decimal point and separate fields with commas.",
+    "Feldnamen und Wertebereiche prüfen. Dezimalpunkt verwenden und Felder mit Kommas trennen.",
+    "Revisa los nombres y los límites. Usa el punto decimal y separa los campos con comas.",
+    "Vérifiez les noms et les limites. Utilisez le point décimal et séparez les champs par des virgules.",
+    "Confira os nomes e os limites. Use o ponto decimal e separe os campos por vírgulas.",
+    "请检查字段名和取值范围。小数用点表示，字段之间用逗号分隔。",
+    "項目名と範囲を確認してください。小数点にはピリオド、項目の区切りにはコンマを使います。"
+  ],
+  "Применить последним": [
+    "Apply last",
+    "Zuletzt anwenden",
+    "Aplicar al final",
+    "Appliquer en dernier",
+    "Aplicar por último",
+    "最后应用",
+    "最後に適用"
   ]
 }

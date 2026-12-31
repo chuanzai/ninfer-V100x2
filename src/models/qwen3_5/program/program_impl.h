@@ -2,6 +2,7 @@
 #include "runtime/contract/grammar_masks.h"
 #include "runtime/contract/lookup_draft.h"
 #include "runtime/contract/mtp_adaptive.h"
+#include "runtime/prefix_cache/branch_record.h"
 #include "models/qwen3_5/program/internal.h"
 
 #include "core/arena.h"
@@ -343,6 +344,8 @@ struct CapturePressureCandidateImpl : ResourceCandidateState {};
 // Hybrid prefix cache admission decision (docs/maintainer/hybrid-prefix-cache-spec.md §6). The
 // base-plan facts the start path needs are copied so the quote outlives the Engine's base plan.
 struct HybridQuoteImpl {
+    // A direct graft is the immutable starting state when there is no deeper cached match.
+    std::optional<std::uint32_t> graft_slot;
     runtime::RequestPlanSummary summary;
     ops::SamplingConfig sampling;
     std::shared_ptr<text::GrammarState> grammar;
@@ -361,6 +364,8 @@ struct HybridQuoteImpl {
     std::uint32_t reuse_frontier = 0;
     // Longest prompt prefix held as cached full blocks, reusable or not.
     std::uint32_t cached_prefix_tokens = 0;
+    bool allow_prefix_reuse = false;
+    std::uint32_t divergence = 0;
     std::uint32_t destination          = 0;
     std::uint64_t destination_epoch    = 0;
 };
@@ -375,10 +380,13 @@ struct HybridPendingTap {
     bool boundary      = false;
     // A stop string's hold checkpoint published as the turn's endpoint.
     bool endpoint = false;
+    bool final_hidden = false;
 };
 
 // Per-lane hybrid bookkeeping for the active sequence.
 struct HybridLaneState {
+    bool save_retry = false;
+    std::uint32_t graft_blocks = 0;
     bool active  = false;
     bool publish = false;
     // PreparedTapHints::disposable: the snapshot it resumed from is never superseded.
@@ -404,9 +412,8 @@ struct HybridLaneState {
     // supersedes only an endpoint it resumed from.
     runtime::prefix_cache::SnapshotRef resume_snapshot;
     std::uint32_t resume_frontier = 0;
-    // Hits the superseded resume snapshot still counted: the snapshots this sequence publishes
-    // next start with them (§9.3).
-    std::uint32_t lineage_hits = 0;
+    // Credit moves to one successor without changing its last restore clock.
+    runtime::prefix_cache::ReuseHeat lineage_heat;
     // The newest Tap (not Boundary) this sequence published. A deeper tap of the same prompt
     // supersedes it: the lineage resumes from the deeper one, and it only serves a request
     // diverging between them. The endpoint does not, since a next turn whose template re-renders
@@ -730,11 +737,6 @@ struct RequestControl {
     }
 };
 
-// FNV-1a 64 over the token ids of a ledger prefix, as 16 lowercase hex characters. Session and
-// checkpoint digests both use it, so a checkpoint digest equals the session digest of the same
-// prefix.
-[[nodiscard]] std::string ledger_prefix_digest(std::span<const TokenId> tokens);
-
 class ProgramImpl {
 public:
     struct PressureRecoveryScratch {
@@ -773,6 +775,7 @@ public:
     [[nodiscard]] RequestBasePlan plan_request(const PreparedPromptData& prompt,
                                                const runtime::ResolvedExecutionOptions& options,
                                                std::span<const std::uint32_t> engine_anchors = {});
+    [[nodiscard]] std::uint32_t active_prefix_tokens(const PreparedPromptData& prompt) const;
     [[nodiscard]] std::uint32_t matched_prefix_tokens(const ContinuationHandle& owner,
                                                       const PreparedPromptData& prompt) const;
     [[nodiscard]] std::uint32_t matched_prefix_tokens(const SharedPrefixHandle& owner,
@@ -932,6 +935,19 @@ public:
                                                                const RequestBasePlan& base);
     // Device pages a prefetch could fill now: free ones and host-backed cached ones.
     [[nodiscard]] std::uint32_t hybrid_prefetch_room() const noexcept;
+    void set_branch_handoff(BranchHandoff observer);
+    [[nodiscard]] SessionSnapshot resident_branch(std::uint32_t lane, std::string_view binding);
+    [[nodiscard]] SlotState hybrid_slot_state(std::uint32_t lane) const;
+    [[nodiscard]] runtime::prefix_cache::Session import_branch(
+        const runtime::prefix_cache::BranchRecord& record,
+        const std::function<void(std::byte*, std::size_t)>& load);
+    void back_session(std::span<const runtime::prefix_cache::NodeRef> path,
+                      std::span<const runtime::prefix_cache::SnapshotRef> refs);
+    void require_branch_files(std::uint32_t lane) const;
+    [[nodiscard]] SessionSnapshot save_branch(std::uint32_t lane, std::string_view binding);
+    [[nodiscard]] SlotState restore_branch(std::uint32_t lane, std::span<const std::uint8_t> bytes,
+                                           std::string_view binding);
+    void erase_branch(std::uint32_t lane);
     [[nodiscard]] HybridPrefixCacheStats hybrid_stats() const noexcept;
     // Installs the Engine's calibrated machine model for hybrid admission and eviction.
     void set_hybrid_cost(const runtime::prefix_cache::CacheCostModel& cost);
@@ -1090,6 +1106,10 @@ public:
     std::unique_ptr<DiskKVBridge> disk_kv;
     bool disk_kv_restore = false;
     bool disk_kv_write   = false;
+    bool hybrid_disk_paused_ = false;
+    void spill_branch(runtime::prefix_cache::SnapshotRef ref) noexcept;
+    [[nodiscard]] bool load_disk_branch(const PreparedPromptData& prompt,
+                                        std::uint32_t resident) noexcept;
     // ReplaySSM records and their fold, for the first state shard; the rest, on other devices, are
     // in the `extra_` vectors.
     std::optional<GdnReplayRecords> replay_records;
@@ -1533,6 +1553,8 @@ private:
     // Hybrid prefix cache (null in Legacy mode).
     std::unique_ptr<HybridPrefixCache> hybrid_;
     std::array<HybridLaneState, kMaximumConcurrency> hybrid_lanes_;
+    BranchHandoff branch_handoff_;
+    std::array<runtime::prefix_cache::Session, kMaximumConcurrency> hybrid_sessions_;
     runtime::prefix_cache::CacheCostModel hybrid_cost_;
     double hybrid_coalesce_wait_seconds_ = 0.0;
     // The driver had no memory for a restore from the Host tier (HostCopyRefused): until then,
@@ -1542,6 +1564,7 @@ private:
     [[nodiscard]] bool hybrid_restores_paused() const noexcept;
     std::filesystem::path hybrid_file_;
     std::string hybrid_fingerprint_;
+    std::uint64_t hybrid_disk_seed_ = 0;
     std::optional<HybridCachePersistence> hybrid_shutdown_save_;
 
     void create_hybrid_prefix_cache(const StartupObserver& observer);
@@ -1576,7 +1599,8 @@ private:
     void hybrid_publish_blocks(SequenceState& sequence);
     // Snapshots the lane's committed state at the prefill frontier `frontier`; a boundary tap is
     // published as SnapshotKind::Boundary.
-    void hybrid_capture_tap(SequenceState& sequence, std::uint32_t frontier, bool boundary);
+    void hybrid_capture_tap(SequenceState& sequence, std::uint32_t frontier, bool boundary,
+                            bool final_hidden = false);
     // A Device slot for a tap of this priority. Waits for snapshots on their way to Host memory
     // where they hold every slot.
     [[nodiscard]] std::optional<std::uint32_t> hybrid_tap_slot(double claim);

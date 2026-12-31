@@ -2,6 +2,7 @@
 
 #include "runtime/prefix_cache/block_hash.h"
 #include "runtime/prefix_cache/cost.h"
+#include "runtime/prefix_cache/retention.h"
 
 #include <array>
 #include <cstddef>
@@ -127,6 +128,7 @@ struct MatchCandidate {
 };
 
 struct MatchResult {
+    std::uint32_t divergence = 0; // token match, never a restore entitlement
     std::vector<NodeRef> path;              // matched full blocks in prompt order
     std::vector<MatchCandidate> candidates; // valid snapshots, deepest first
 };
@@ -171,9 +173,7 @@ struct SnapshotView {
     std::span<const std::uint32_t> host_slabs; // image slabs, then the tail slab when tail_len>0
     std::uint32_t pins = 0;
     SnapshotKind kind  = SnapshotKind::Tap;
-    // Hits GDSF counts now (§9.3): all of them until a third of the index's block capacity was
-    // published since the last hit or publication; a periodic snapshot's half for another third;
-    // then none.
+    // GDSF rounds the decayed restore weight for this view (§9.3).
     std::uint32_t hits = 0;
     bool superseded    = false;
     bool branch_point  = false;
@@ -227,11 +227,11 @@ public:
 
     // ---- lookup and choice (§6.1, §6.2) -------------------------------------------------------
     // `block_hashes[b]` is block_lookup_hashes(tokens)[b]; `block_extras` is empty or one extra key
-    // per full block. Only snapshots with frontier <= prompt_tokens - 1 are returned.
+    // per full block. An exact hit needs the final hidden state for sampling.
     [[nodiscard]] MatchResult match(std::span<const TokenId> tokens,
                                     std::span<const std::uint64_t> block_hashes,
                                     std::span<const std::uint64_t> block_extras,
-                                    std::uint32_t prompt_tokens) const;
+                                    std::uint32_t prompt_tokens, bool allow_exact = false) const;
     [[nodiscard]] AdmissionChoice choose(const MatchResult& match,
                                          std::uint32_t prompt_tokens) const;
     // Records a hit on the snapshot selected for an admission. The hit counts on top of the hits
@@ -251,7 +251,10 @@ public:
     // in the first block after its saved tokens. Returns the hits the superseded snapshot counted,
     // which the lineage carries on to the snapshots it publishes next (0 when nothing was
     // superseded).
-    std::uint32_t supersede(SnapshotRef snapshot, Supersession cause);
+    ReuseHeat supersede(SnapshotRef snapshot, Supersession cause);
+    // When two captures are pending, the earlier one can still be unpublished
+    // at the time of the second capture. Transfer its credit on publication.
+    void inherit_heat(SnapshotRef successor, ReuseHeat carried);
 
     // ---- pins -----------------------------------------------------------------------------
     // `path` is a root path (path[i] is the parent of path[i+1], path[0] a root child).
@@ -332,7 +335,7 @@ public:
     // is at `base_frontier` and which alone keeps the blocks between them, carrying `hits` of its
     // lineage (§9.3).
     [[nodiscard]] double estimate_priority(std::uint32_t base_frontier, std::uint32_t frontier,
-                                           bool tail, std::uint32_t hits = 0) const noexcept;
+                                           bool tail, ReuseHeat heat = {}) const noexcept;
     // Highest GDSF priority among the valid retained (not superseded) snapshots in `snapshots`,
     // -infinity when there is none: the claim a lane's block write-through makes for the
     // snapshots it published (begin_host_fill).
@@ -348,7 +351,10 @@ public:
                                                  std::span<const TokenId> tail,
                                                  std::optional<std::uint32_t> tail_device_id,
                                                  std::uint32_t device_slot, SnapshotKind kind,
-                                                 std::uint32_t hits = 0);
+                                                 ReuseHeat heat = {}, bool final_hidden = false);
+
+    // A freshly imported image starts aging on this cache's clock.
+    void restore_metadata(SnapshotRef ref, std::uint32_t hits, bool branch_point, bool periodic);
 
     // ---- persistence ---------------------------------------------------------------------------
     // What a saved Host tier keeps: every Host-resident snapshot whose anchor path is Host-resident
@@ -368,6 +374,14 @@ public:
     restore_host_snapshot(NodeRef anchor, std::uint32_t frontier, std::span<const TokenId> tail,
                           SnapshotKind kind, std::uint32_t hits, bool branch_point,
                           bool periodic);
+
+    // A live import pins its shared path and any snapshots it already holds while making
+    // room for the rest. No unrelated active branch or transfer can be reclaimed.
+    [[nodiscard]] bool reserve_import(std::uint32_t blocks, std::uint32_t snapshots,
+                                      std::uint32_t tails);
+    void erase_snapshot(SnapshotRef snapshot);
+    void abort_import_block(NodeRef block);
+    [[nodiscard]] std::vector<SnapshotRef> live_snapshots() const;
 
     // ---- views
     // ------------------------------------------------------------------------------------
@@ -418,10 +432,8 @@ private:
         CopyState host                = CopyState::Absent;
         std::uint32_t pins            = 0;
         SnapshotKind kind             = SnapshotKind::Tap;
-        // Hits counted at hit_clock, none once hit_window_ has passed since; a periodic snapshot
-        // keeps half of them until twice that (counted_hits).
-        std::uint32_t hits            = 0;
-        std::uint64_t hit_clock       = 0; // clock_ at the last publication or hit
+        bool final_hidden             = false;
+        ReuseHeat heat;
         double value                  = 0.0; // GDSF C / Z
         double priority_base          = 0.0; // GDSF inflation at the last publication or hit
         std::uint64_t last_hit_tick   = 0;
@@ -490,6 +502,8 @@ private:
     void dead_remove(std::uint32_t node);
     void dead_append(std::uint32_t node);
 
+    [[nodiscard]] bool make_host_room(std::uint32_t count, std::uint32_t protect_snapshot,
+                                      std::uint32_t keep_snapshot, double claim);
     [[nodiscard]] bool take_free_slabs(std::uint32_t count, std::vector<std::uint32_t>& out);
     // Evicts dead KV, superseded snapshots, then retained snapshots in GDSF order until `count`
     // slabs are free, but neither protected snapshot and no retained snapshot with a priority
@@ -531,8 +545,7 @@ private:
     void set_slot(std::uint32_t slot, SlotState state) noexcept;
     // Recomputes the snapshot's GDSF value C / Z.
     void update_priority(std::uint32_t snapshot);
-    // Hits GDSF counts now: all within hit_window_ of the last hit or publication, a periodic
-    // snapshot's half within twice that, then none.
+    // Whole restore equivalents after exponential decay.
     [[nodiscard]] std::uint32_t counted_hits(const Snapshot& snapshot) const noexcept;
     // GDSF H = L at the last publication or hit + (1 + counted hits) * C / Z.
     [[nodiscard]] double priority(const Snapshot& snapshot) const noexcept;
@@ -566,9 +579,8 @@ private:
     std::uint32_t device_resident_ = 0;
     std::uint32_t free_slots_      = 0;
     std::uint64_t tick_            = 0;
-    // Cache time for hits (§9.3): blocks the index has published, an image counting as
-    // image_slabs blocks. A hit counts fully while less than hit_window_ (a third of the block
-    // capacity, Device pages plus Host slabs) has passed since, and half for another window.
+    // Each published block costs one tick and each image costs image_slabs.
+    // The decay window covers a third of the combined block capacity.
     std::uint64_t clock_           = 0;
     std::uint64_t hit_window_      = 1;
     double inflation_              = 0.0;
@@ -596,10 +608,9 @@ struct HostRestorePlan {
 // Chooses what an empty Host tier of `host_slabs` restores from a saved one: everything when it
 // fits. Otherwise snapshots are taken greedily by the GDSF density of §9.3 without its
 // time-dependent base — (1 + hits) times the prefill a restore saves from the root, per byte of
-// image, tail and anchor path. Each takes its own slabs and the path blocks not yet chosen; one
-// that does not fit is passed over for later ones that may. Blocks are chosen only on a chosen
-// snapshot's path, so no restored block is dead. `block_parents` lists every saved block's parent
-// index (-1 for the root), parents first.
+// image, tail and the unselected part of its path. Skip candidates that do not fit.
+// Each selected block is on a retained snapshot's path. `block_parents` lists every saved
+// block's parent index (-1 for the root), parents first.
 [[nodiscard]] HostRestorePlan plan_host_restore(std::span<const std::int32_t> block_parents,
                                                 std::span<const SavedSnapshotShape> snapshots,
                                                 std::uint64_t host_slabs,

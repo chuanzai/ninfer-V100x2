@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/prefix_cache/block_hash.h"
+#include "runtime/prefix_cache/retention.h"
 
 #include <cstdint>
 #include <span>
@@ -75,18 +76,125 @@ struct PlannedTap {
     // An Exact tap that settle_flexible_taps made of flexible ones: no request asks for the hidden
     // state there.
     bool settled = false;
+    // The optional gap filler is the first point. Do not spend a waiter's
+    // time on a speculative state when its actual branch is known.
+    bool spare = false;
 
     [[nodiscard]] friend bool operator==(PlannedTap, PlannedTap) noexcept = default;
 };
 
-// Two taps closer than this cover too little to pay for a second snapshot and split.
-inline constexpr std::uint32_t kMinimumTapSeparation = 64;
+inline void prioritize_peer(std::vector<PlannedTap>& taps, std::size_t next,
+                            std::uint32_t cursor, std::uint32_t target) {
+    if (!next && !taps.empty() && taps.front().spare &&
+        taps.front().position > cursor && taps.front().position <= target) {
+        taps.erase(taps.begin());
+    }
+}
+
+// Chunks in flight update one recurrent state. Drain at a checkpoint before
+// any later chunk can overwrite it. An interior exact tap stays in its own
+// chunk so the in-pass capture can take it without changing chunk widths.
+[[nodiscard]] constexpr std::uint32_t pipeline_span(std::uint32_t cursor,
+                                                    std::uint32_t remaining,
+                                                    std::uint32_t chunk, PlannedTap tap) {
+    if (remaining <= chunk || !chunk) { return remaining; }
+    if (tap.position <= cursor) { return chunk; }
+    const auto distance = tap.position - cursor;
+    if (tap.placement == TapPlacement::Exact) {
+        const auto whole = distance - distance % chunk;
+        return whole == 0 ? chunk : whole < remaining ? whole : remaining;
+    }
+    // A flexible tap in the final chunk belongs at the previous chunk end.
+    const auto full = (remaining - 1) / chunk;
+    const auto count = (distance - 1) / chunk + 1;
+    return (count < full ? count : full) * chunk;
+}
+
+// Save a complete history point on each rank's stream before issuing the
+// next head. Exact taps stay inside a single chunk. When that chunk ends
+// the prompt, its head can follow the earlier heads without a drain.
+struct PipelineStep {
+    std::uint32_t tokens;
+    bool stream_copy = false;
+    bool last_chunk_taps = false;
+};
+
+[[nodiscard]] constexpr PipelineStep pipeline_step(std::uint32_t cursor,
+                                                    std::uint32_t remaining,
+                                                    std::uint32_t chunk,
+                                                    std::span<const PlannedTap> taps,
+                                                    bool stream_copy) {
+    if (taps.empty()) { return {remaining}; }
+    if (!stream_copy || chunk < kMinimumTapSeparation || remaining <= chunk ||
+        chunk % kBlockTokens || cursor % kBlockTokens) {
+        return {pipeline_span(cursor, remaining, chunk, taps.front())};
+    }
+    const auto last_start = cursor + ((remaining - 1) / chunk) * chunk;
+    for (const auto& tap : taps) {
+        if (tap.placement == TapPlacement::Exact) {
+            if (tap.position > last_start && tap.position < cursor + remaining) {
+                return {remaining, true, true};
+            }
+            return {pipeline_span(cursor, remaining, chunk, tap), true};
+        }
+    }
+    return {remaining, true};
+}
+
+// A flexible tap in the final chunk belongs at the preceding chunk end.
+// Several hints can name the same state. Do not consume an exact boundary.
+[[nodiscard]] constexpr std::size_t pipeline_history(std::span<const PlannedTap> taps,
+                                                      std::uint32_t frontier,
+                                                      std::uint32_t prompt_tokens,
+                                                      std::uint32_t chunk) {
+    std::size_t n = 0;
+    for (const auto& tap : taps) {
+        if (tap.placement == TapPlacement::Exact ||
+            (tap.position > frontier && prompt_tokens - frontier > chunk)) { break; }
+        ++n;
+    }
+    return n;
+}
+
+// A small change at the end of a prompt can move by a token when the
+// client edits the same field again. Prefer a complete KV block there.
+// Keep a measured cut inside an earlier message, or when rounding would
+// lose the minimum gain. A match up to the logits token can be a retry.
+[[nodiscard]] constexpr std::uint32_t predicted_tap(std::uint32_t matched, std::uint32_t end,
+                                                     std::uint32_t from, std::uint32_t gain) {
+    if (!matched || matched >= end) { return 0; }
+    if (end - matched > 1 && end - matched < kMinimumTapSeparation) {
+        // Even an edit on a block boundary can move into the preceding block.
+        const auto at = branch_frontier(matched - 1, from, gain, kBlockTokens);
+        if (at) { return at; }
+    }
+    return branch_frontier(matched, from, gain);
+}
 
 struct TapPlannerConfig {
     std::uint32_t max_new_taps   = 8;
     std::uint32_t ladder_tokens  = 4096;
     std::uint32_t min_gap_tokens = 1024;
+    std::uint32_t chunk_tokens   = 0;
 };
+
+// A newly completed page may already be in the tree from a different
+// prefill schedule. An exact retry must pair its hidden state with the KV
+// computed on that pass. Only the private tail stays with its own image.
+[[nodiscard]] constexpr bool private_retry_tail(std::uint32_t from, std::uint32_t end) {
+    return from != 0 && from < end && from / kBlockTokens == end / kBlockTokens;
+}
+
+// A partial tail needs its complete block before the producer finishes.
+// A waiting sibling can use a block boundary as soon as prefill reaches it.
+[[nodiscard]] constexpr bool publishes_in_prefill(std::uint32_t at, std::uint32_t end) {
+    return at <= end - end % kBlockTokens;
+}
+
+// A short final question after an edited message can share the previous
+// message. Reuse the existing opener tap for it, without adding a split.
+[[nodiscard]] std::uint32_t preceding_message(std::span<const TapHint> hints,
+                                                std::uint32_t matched, std::uint32_t end);
 
 // Returns taps sorted by position with base < position <= prompt_tokens - 1, outside every
 // exclusion and not near an existing snapshot frontier on the matched path. Priority: Explicit,

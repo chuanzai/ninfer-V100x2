@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <array>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -138,6 +139,10 @@ struct ContinuationSummary {
     [[nodiscard]] friend bool operator==(const ContinuationSummary&,
                                          const ContinuationSummary&) noexcept = default;
 };
+
+// A lane is losing its session. On a direct continuation the binding moves from the
+// source lane. The observer may read resident bytes, but cannot change the cache.
+using BranchHandoff = std::function<void(std::uint32_t lane, std::span<const std::uint32_t> sources)>;
 
 // A retained continuation serialized for disk: the session snapshot bytes, the resident depth
 // and the session digest (FNV-1a 64 of the token ledger, 16 hex characters).
@@ -1060,7 +1065,7 @@ public:
     // Engine owns scheduling and logical residency policy. Program owns physical lanes, opaque
     // capabilities, model state and one immutable pending transaction at a time.
     // `engine_anchors`: prompt depths at which the plan also captures private long anchors the
-    // Engine chose: a branch anchor (EngineOptions::context_cache.branch_anchors), the depth this
+    // Engine chose: a branch anchor, the depth this
     // prompt matched retained content to below any checkpoint that could resume it, and an
     // endpoint anchor (context_cache.endpoint_anchors), a retained endpoint the prompt extends.
     // An anchor at the endpoint the request then resumes from in place is captured before the
@@ -1070,6 +1075,7 @@ public:
                                                std::span<const std::uint32_t> engine_anchors = {});
     // Tokens the prompt shares with a retained owner's ledger from position zero, with the prefix
     // identity agreeing over them (zero when it does not); a stale or identity-less owner is zero.
+    [[nodiscard]] std::uint32_t active_prefix_tokens(const PreparedPrompt& prompt) const;
     [[nodiscard]] std::uint32_t matched_prefix_tokens(const ContinuationHandle& owner,
                                                       const PreparedPrompt& prompt) const;
     [[nodiscard]] std::uint32_t matched_prefix_tokens(const SharedPrefixHandle& owner,
@@ -1302,6 +1308,13 @@ public:
                                                                const RequestBasePlan& base);
     // Device pages a prefetch could fill now: free ones and host-backed cached ones.
     [[nodiscard]] std::uint32_t hybrid_prefetch_room() const noexcept;
+    void set_branch_handoff(BranchHandoff observer);
+    [[nodiscard]] SessionSnapshot resident_branch(std::uint32_t lane, std::string_view binding);
+    [[nodiscard]] SlotState hybrid_slot_state(std::uint32_t lane) const;
+    [[nodiscard]] SessionSnapshot save_branch(std::uint32_t lane, std::string_view binding);
+    [[nodiscard]] SlotState restore_branch(std::uint32_t lane, std::span<const std::uint8_t> bytes,
+                                           std::string_view binding);
+    void erase_branch(std::uint32_t lane);
     [[nodiscard]] HybridPrefixCacheStats hybrid_stats() const noexcept;
     // The tensor-parallel exchange's routes (TensorParallelExchange::describe); empty without
     // tensor parallelism.

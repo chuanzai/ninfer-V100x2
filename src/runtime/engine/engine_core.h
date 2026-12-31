@@ -84,7 +84,7 @@ public:
     using AdmissionGrant     = typename Scheduling::AdmissionGrant;
     using ResourceManagement = Manager;
     using ResourceInspection = typename ResourceManagement::Inspection;
-    // Session slots, grafts and the private catalog exist only in the Legacy context cache.
+    // Only the catalog assigns private cells independently of the active lanes.
     static constexpr bool kLegacyContextCache =
         std::is_same_v<Manager, ResourceManager<ModelContract>>;
     using Clock              = std::chrono::steady_clock;
@@ -108,7 +108,6 @@ public:
         : instance_(instance), device_(device), max_context_(options.max_context),
           structured_output_(options.structured_output), max_concurrency_(options.max_concurrency),
           thorough_admission_search_(options.context_cache.thorough_admission_search),
-          branch_anchors_(options.context_cache.enabled && options.context_cache.branch_anchors),
           endpoint_anchors_(options.context_cache.enabled && options.context_cache.endpoint_anchors),
           recover_invariant_failures_(options.recover_invariant_failures),
           kv_lease_growth_(options.context_cache.kv_lease_growth.value_or(false)),
@@ -214,6 +213,9 @@ public:
     ~EngineCore() noexcept {
         stop();
         if (worker_.joinable()) { worker_.join(); }
+        if constexpr (!kLegacyContextCache) {
+            if (eviction_sink_ && instance_.program) { instance_.program->set_branch_handoff({}); }
+        }
     }
 
     // Refuses new submissions. At its next unit boundary the worker ends every queued and active
@@ -567,6 +569,51 @@ public:
         return published_residency_;
     }
 
+    [[nodiscard]] typename ModelContract::SessionSnapshot
+    save_branch(std::uint32_t lane, std::string_view binding, std::string_view expected,
+                std::string_view path, const std::function<void()>& claim) {
+        std::scoped_lock lock(execution_mutex_);
+        settle_branch(lane, expected);
+        auto snapshot = instance_.program->save_branch(lane, binding);
+        if (eviction_sink_) {
+            claim();
+            bind_slot_session(lane, path);
+            bound_depth_[lane] = snapshot.tokens;
+        }
+        return snapshot;
+    }
+
+    [[nodiscard]] SlotState restore_branch(std::uint32_t lane,
+                                           std::span<const std::uint8_t> bytes,
+                                           std::string_view binding, std::string_view path,
+                                           const std::function<void()>& claim) {
+        std::scoped_lock lock(execution_mutex_);
+        settle_branch(lane, {});
+        auto state = instance_.program->restore_branch(lane, bytes, binding);
+        if (eviction_sink_) {
+            claim();
+            bind_slot_session(lane, path);
+            bound_depth_[lane] = state.prompt_tokens;
+        }
+        request_admission_check();
+        publish_runtime_stats();
+        return state;
+    }
+
+    std::uint32_t erase_branch(std::uint32_t lane, std::string_view expected,
+                               const std::function<void(const std::string&)>& claim) {
+        std::scoped_lock lock(execution_mutex_);
+        const auto depth = settle_branch(lane, expected);
+        instance_.program->erase_branch(lane);
+        if (eviction_sink_ && !slot_session_paths_[lane].empty()) {
+            claim(slot_session_paths_[lane]);
+            clear_slot_session(lane);
+        }
+        request_admission_check();
+        publish_runtime_stats();
+        return depth;
+    }
+
     // Session persistence. A slot is one private catalog cell. Each entry point takes the
     // execution mutex, so its copies run between units, and refuses (Overloaded) rather than
     // waits when a resource transaction is open or the cell is in use. A non-empty
@@ -694,11 +741,9 @@ public:
         cleanup_program_locked();
         try {
             instance_.program->clear_disk_tier();
-            if constexpr (kLegacyContextCache) {
-                instance_.inject_pinned_grafts();
-                device_.synchronize();
-                catalog_pinned_grafts();
-            }
+            instance_.inject_pinned_grafts();
+            device_.synchronize();
+            if constexpr (kLegacyContextCache) { catalog_pinned_grafts(); }
         } catch (...) {
             // An Engine without its grafts does not serve what it was configured with.
             fail_all_locked(std::current_exception());
@@ -714,7 +759,11 @@ public:
     [[nodiscard]] std::vector<SlotState> slot_states() const {
         std::lock_guard lock(stats_mutex_);
         std::vector<SlotState> states = published_slots_;
-        if constexpr (kLegacyContextCache) { states.resize(resources_.catalog_capacity()); }
+        if constexpr (kLegacyContextCache) {
+            states.resize(resources_.catalog_capacity());
+        } else if (context_cache_enabled_) {
+            states.resize(max_concurrency_);
+        }
         return states;
     }
 
@@ -726,6 +775,14 @@ public:
         std::scoped_lock lock(execution_mutex_);
         eviction_model_binding_ = std::move(model_binding);
         eviction_sink_          = std::move(sink);
+        if constexpr (!kLegacyContextCache) {
+            slot_session_paths_.resize(max_concurrency_);
+            bound_depth_.resize(max_concurrency_);
+            instance_.program->set_branch_handoff(
+                [this](std::uint32_t lane, std::span<const std::uint32_t> sources) noexcept {
+                    handoff_branch(lane, sources);
+                });
+        }
     }
 
     void reset_memory_peaks() noexcept {
@@ -1033,7 +1090,21 @@ private:
         }
         snapshot.lane_count = max_concurrency_;
         std::vector<SlotState> slot_snapshot;
-        if constexpr (kLegacyContextCache) { slot_snapshot = collect_slot_states(); }
+        if constexpr (kLegacyContextCache) {
+            slot_snapshot = collect_slot_states();
+        } else if (context_cache_enabled_) {
+            slot_snapshot.resize(max_concurrency_);
+            for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+                SlotState& state = slot_snapshot[lane];
+                if (const auto& request = slots_[lane]) {
+                    state.processing    = true;
+                    state.prompt_tokens = request->prompt_summary.prompt_tokens;
+                    state.cached_tokens = request->begin ? request->begin->reused_prompt_tokens : 0U;
+                } else {
+                    state = instance_.program->hybrid_slot_state(lane);
+                }
+            }
+        }
         detail_range.reset();
         record_detail(&RuntimeHostWorkStats::stats_publication_ns,
                       &RuntimeHostWorkStats::stats_publication_invocations, detail_started);
@@ -1043,6 +1114,23 @@ private:
         std::lock_guard lock(stats_mutex_);
         published_stats_ = snapshot;
         published_slots_ = std::move(slot_snapshot);
+    }
+
+    std::uint32_t settle_branch(std::uint32_t lane, std::string_view expected) {
+        device_.bind_to_current_thread();
+        ensure_resident_locked();
+        if (!context_cache_enabled_ || lane >= max_concurrency_) {
+            throw std::invalid_argument("invalid session slot");
+        }
+        if (slots_[lane] || instance_.program->has_context_transaction() ||
+            resources_.context_transaction_kind()) {
+            throw RequestError(RequestErrorKind::Overloaded, "session slot is busy");
+        }
+        const SlotState state = instance_.program->hybrid_slot_state(lane);
+        if (!expected.empty() && state.session_digest != expected) {
+            throw SlotSessionMismatch("slot session does not match if_digest");
+        }
+        return state.prompt_tokens;
     }
 
     void require_settled_slot(std::uint32_t slot) const {
@@ -1073,6 +1161,35 @@ private:
                 : std::string();
         if (digest != expected_digest) {
             throw SlotSessionMismatch("slot session does not match if_digest");
+        }
+    }
+
+    // Called with the execution mutex held, while a displaced endpoint can still be
+    // read. Never allocate cache pages from a reclamation callback. The writer owns
+    // a frozen copy only for a branch that has grown since the explicit save/restore.
+    void handoff_branch(std::uint32_t lane, std::span<const std::uint32_t> sources) noexcept {
+        // Several slots can observe the same restored endpoint. Only an owner of a
+        // binding can pass it on, preferring the destination's own binding.
+        std::optional<std::uint32_t> source;
+        for (const auto slot : sources) {
+            if (slot_session_paths_[slot].empty()) { continue; }
+            if (slot == lane) { return; }
+            if (!source) { source = slot; }
+        }
+        auto& path = slot_session_paths_[lane];
+        if (!path.empty()) {
+            try {
+                const auto state = instance_.program->hybrid_slot_state(lane);
+                if (state.retained && state.prompt_tokens > bound_depth_[lane]) {
+                    auto record = instance_.program->resident_branch(lane, eviction_model_binding_);
+                    eviction_sink_(path, std::move(record));
+                }
+            } catch (...) {}
+            path.clear();
+        }
+        if (source) {
+            path.swap(slot_session_paths_[*source]);
+            bound_depth_[lane] = bound_depth_[*source];
         }
     }
 
@@ -1748,7 +1865,7 @@ private:
         request->backfill_epoch           = 0;
         request->backfill_class           = BackfillClass::None;
         request->computed_prompt_tokens   = 0;
-        request->paced_prefill_tokens     = 0;
+        request->carried_prefill_tokens   = 0;
         request->retained_slot            = -1;
         request->retained_session_digest.clear();
         request->deadline = park ? Clock::time_point::max() : Clock::now() + pending_timeout_;
@@ -1853,6 +1970,12 @@ private:
                             bind_slot_session(*publication, path);
                         }
                     }
+                }
+            } else if (context_cache_enabled_) {
+                auto state = instance_.program->hybrid_slot_state(lane);
+                if (state.retained) {
+                    request->retained_slot = static_cast<std::int32_t>(lane);
+                    request->retained_session_digest = std::move(state.session_digest);
                 }
             }
             request->terminal_reason.reset();
@@ -2503,24 +2626,13 @@ private:
         (void)progress_context_transaction(false);
     }
 
-    // `paced` marks a step cut under the stall budget or to its pieces' time, which charges its
-    // request's projection by whole chunks (prefill_step_quanta).
     void resolve_prefill_progress(
         const std::shared_ptr<Request>& request, typename ModelContract::PrefillProgress&& progress,
-        const std::array<bool, kMaximumConcurrency>& cancelled_at_unit_start, bool paced = false) {
+        const std::array<bool, kMaximumConcurrency>& cancelled_at_unit_start) {
         EnginePhaseScope phase(*this, EngineHostPhase::CommitOutput);
         ++cumulative_stats_.host_work.prefill_units;
         ++request->host_timing.prefill_units;
         cumulative_stats_.computed_prefill_tokens += progress.processed_prompt_tokens;
-        if (const std::uint64_t quanta =
-                progress.chunks > 1
-                    ? prefill_run_quanta(progress.complete || progress.capture.has_value(),
-                                         progress.processed_prompt_tokens, prefill_chunk_,
-                                         request->paced_prefill_tokens)
-                    : prefill_step_quanta(paced, progress.processed_prompt_tokens, prefill_chunk_,
-                                          request->paced_prefill_tokens)) {
-            Scheduling::consume_service_work(*request, quanta);
-        }
         if (!request->admitted_begin) {
             throw std::logic_error("prefill progress has no committed admission summary");
         }
@@ -2534,6 +2646,15 @@ private:
             throw std::logic_error("prefill unit exceeded the admitted prompt suffix");
         }
         request->computed_prompt_tokens += progress.processed_prompt_tokens;
+        // A shared pass can reach the prompt end with branches still
+        // outstanding. The prompt rounds up here. Each later branch-only
+        // pass has its own service unit, even before completion.
+        const bool ends_segment = progress.capture.has_value() ||
+                                  request->computed_prompt_tokens == suffix_tokens;
+        if (const auto quanta = prefill_quanta(ends_segment, progress.processed_prompt_tokens,
+                                               prefill_chunk_, request->carried_prefill_tokens)) {
+            Scheduling::consume_service_work(*request, quanta);
+        }
         for (const auto& record : progress.prompt_logprobs) {
             request->prompt_logprobs.push_back(instance_.frontend.token_logprob(record));
         }
@@ -2797,7 +2918,7 @@ private:
         if (progress.complete && consume_armed_numerical_fault(armed_prefill_numerical_faults)) {
             throw runtime::NumericalFault("injected numerical fault at the end of a prompt");
         }
-        resolve_prefill_progress(request, std::move(progress), cancelled_at_unit_start, paced);
+        resolve_prefill_progress(request, std::move(progress), cancelled_at_unit_start);
         // A completed prefill already re-arms admission (owner cleared above). Re-arm again when
         // the request keeps prefilling: each prefill boundary is an admission point, so a waiting
         // request can be admitted to a free lane while another request is still prefilling.
@@ -2907,9 +3028,12 @@ private:
             std::array<std::uint32_t, 2> anchors{};
             std::size_t anchor_count = 0;
             if constexpr (kLegacyContextCache) {
-                if (branch_anchors_) {
+                if (context_cache_enabled_) {
                     if (const std::optional<std::uint32_t> anchor =
-                            resources_.branch_anchor_frontier(*instance_.program, request->prompt)) {
+                            resources_.branch_anchor_frontier(
+                                *instance_.program, request->prompt,
+                                static_cast<std::uint32_t>(request->prompt.token_ids().size()),
+                                prefill_chunk_)) {
                         anchors[anchor_count++] = *anchor;
                     }
                 }
@@ -3642,11 +3766,11 @@ private:
         if (materializing_request != nullptr) {
             force_complete_error(materializing_request, error);
         }
-        if constexpr (kLegacyContextCache) {
+        {
             try {
                 instance_.inject_pinned_grafts();
                 device_.synchronize();
-                catalog_pinned_grafts();
+                if constexpr (kLegacyContextCache) { catalog_pinned_grafts(); }
             } catch (...) {
                 publish_diagnostic(diagnostics_, DiagnosticLevel::Error,
                                    "worker recovery: startup grafts could not be reinstalled - "
@@ -3680,6 +3804,9 @@ private:
             leaked = cleanup == ProgramCleanup::Shutdown ? instance_.program->shutdown_cleanup()
                                                          : instance_.program->fail_all_cleanup();
         } catch (...) {}
+        if constexpr (!kLegacyContextCache) {
+            for (auto& path : slot_session_paths_) { path.clear(); }
+        }
         try { resources_.clear_after_program_cleanup(); } catch (...) {}
         if (leaked) {
             publish_diagnostic(diagnostics_, DiagnosticLevel::Warning,
@@ -4124,7 +4251,6 @@ private:
     const bool structured_output_;
     const std::uint32_t max_concurrency_;
     const bool thorough_admission_search_;
-    const bool branch_anchors_;
     const bool endpoint_anchors_;
     const bool recover_invariant_failures_;
     const bool kv_lease_growth_;
@@ -4174,6 +4300,7 @@ private:
         std::vector<SlotCheckpoint> checkpoints;
     };
     std::vector<std::string> slot_session_paths_;
+    std::vector<std::uint32_t> bound_depth_;
     std::vector<SlotDigestCacheEntry> slot_digest_cache_;
     std::string eviction_model_binding_;
     std::function<void(std::string, typename ModelContract::SessionSnapshot&&)> eviction_sink_;
