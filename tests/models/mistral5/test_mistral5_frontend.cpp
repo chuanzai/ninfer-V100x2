@@ -779,6 +779,14 @@ void test_decoder() {
                    terminal.diagnostics.fallback_reason ==
                        ninfer::ToolCallParseFallbackReason::MalformedStructure,
                "an unescaped quote inside a string is escaped: " + streamed);
+        // A quote followed by a colon inside a value string is content (the model's
+        // `offset": 34`): a colon ends the name of an object, not a value.
+        streamed.clear();
+        const std::string stray = "[TOOL_CALLS]read_file[ARGS]{\"path\": \"say \"x\": 2 now\"}";
+        const auto colon        = run(stray, streamed);
+        expect(streamed.empty() && colon.tool_calls.size() == 1 &&
+                   arguments_are(colon.tool_calls[0], {{"path", "say \"x\": 2 now"}}),
+               "a quote before a colon in a value string is escaped: " + streamed);
         // A string that quotes a call without escapes stays content.
         streamed.clear();
         const std::string quoted =

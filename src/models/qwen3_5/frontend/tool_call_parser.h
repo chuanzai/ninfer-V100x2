@@ -233,8 +233,9 @@ struct ParsedToolCallOutput {
 [[nodiscard]] std::optional<std::string> close_trailing_containers(std::string_view json);
 
 // `json` with the quotes that are inside a string left unescaped (`"say "hi" to me"`) escaped
-// (`"say \"hi\" to me"`): a quote inside a string ends it only where JSON can follow with a comma,
-// a colon, a closer or the end of the text. Nothing when no quote was escaped.
+// (`"say \"hi\" to me"`): a quote inside a string ends it only where JSON can follow with a
+// comma, a closer, the end of the text or (in a name inside an object) a colon. Nothing when no
+// quote was escaped.
 [[nodiscard]] std::optional<std::string> escape_inner_string_quotes(std::string_view json);
 
 // A call's JSON, read a byte at a time: where its value ends, and its text with the opening quotes

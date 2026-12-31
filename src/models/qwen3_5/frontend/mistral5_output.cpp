@@ -121,8 +121,12 @@ bool Mistral5ToolCallDecoder::read_call(bool ended) {
     bool repaired  = arguments_.repaired();
     if (!arguments.is_object()) {
         // A quote the model left unescaped inside a string breaks the JSON as written; the call
-        // is read from the escaped text when that is all it takes.
-        const std::optional<std::string> escaped = escape_inner_string_quotes(arguments_.text());
+        // is read from the escaped text when that is all it takes. Argument text that quotes the
+        // call's own marker stays text: an argument holding a call is not that call.
+        const std::optional<std::string> escaped =
+            arguments_.text().find(kMistral5CallOpen) == std::string::npos
+                ? escape_inner_string_quotes(arguments_.text())
+                : std::nullopt;
         std::vector<std::string> candidates;
         if (escaped) { candidates.push_back(*escaped); }
         if (ended) {

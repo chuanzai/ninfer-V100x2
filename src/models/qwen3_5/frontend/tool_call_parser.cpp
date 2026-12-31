@@ -1687,14 +1687,29 @@ std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
     };
     std::string out;
     out.reserve(json.size() + 16);
+    std::vector<char> containers; // the open arrays and objects, outside strings
+    char before    = 0;           // the last byte outside strings that was not whitespace
     bool in_string = false;
     bool escaped   = false;
+    bool key       = false; // the string being read is a name in an object
     bool changed   = false;
     for (std::size_t at = 0; at < json.size(); ++at) {
         const char byte = json[at];
         if (!in_string) {
             out.push_back(byte);
-            in_string = byte == '"';
+            if (is_space_byte(byte)) { continue; }
+            if (byte == '"') {
+                key       = (before == '{' || before == ',') && !containers.empty() &&
+                            containers.back() == '{';
+                in_string = true;
+                continue;
+            }
+            if (byte == '{' || byte == '[') {
+                containers.push_back(byte);
+            } else if ((byte == '}' || byte == ']') && !containers.empty()) {
+                containers.pop_back();
+            }
+            before = byte;
             continue;
         }
         if (escaped) {
@@ -1712,12 +1727,13 @@ std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
             continue;
         }
         // A quote inside a string ends it only where JSON can go on: past whitespace, a comma, a
-        // colon, a closer or the end of the text. Any other quote is content the model left
-        // unescaped (`"say "hi" to me"`).
+        // closer or the end of the text; a colon ends only a name in an object, as a value is
+        // never followed by one (so `{"offset": 1, x": 2}` keeps the inner quotes of its value).
         std::size_t next = at + 1;
         while (next < json.size() && is_space_byte(json[next])) { ++next; }
-        const bool ends = next == json.size() || json[next] == ',' || json[next] == ':' ||
-                          json[next] == '}' || json[next] == ']';
+        const char follower = next < json.size() ? json[next] : '\0';
+        const bool ends     = next == json.size() || follower == ',' || follower == '}' ||
+                          follower == ']' || (follower == ':' && key);
         if (ends) {
             in_string = false;
             out.push_back(byte);
