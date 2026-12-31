@@ -765,6 +765,29 @@ void test_decoder() {
                "a control byte outside a string stays broken: " + streamed);
     }
     {
+        // A quote the model left unescaped inside a string argument (a code argument that carries
+        // one): it is escaped where JSON can only read the string as going on, so the call is read.
+        const std::string unescaped =
+            "[TOOL_CALLS]get_weather[ARGS]{\"city\": \"say \"hi\" and \"bye\" now\"}";
+        std::string streamed;
+        const auto terminal = run(unescaped, streamed);
+        expect(streamed.empty() && terminal.tool_calls.size() == 1 &&
+                   arguments_are(terminal.tool_calls[0],
+                                 {{"city", "say \"hi\" and \"bye\" now"}}) &&
+                   terminal.diagnostics.recovered &&
+                   terminal.diagnostics.recovered_call_count == 1 &&
+                   terminal.diagnostics.fallback_reason ==
+                       ninfer::ToolCallParseFallbackReason::MalformedStructure,
+               "an unescaped quote inside a string is escaped: " + streamed);
+        // A string that quotes a call without escapes stays content.
+        streamed.clear();
+        const std::string quoted =
+            R"([TOOL_CALLS]f[ARGS]{"a": "say "hi" {} [TOOL_CALLS]get_weather[ARGS]{"city": "Rome"}"})";
+        const auto kept = run(quoted, streamed);
+        expect(kept.tool_calls.empty() && streamed == quoted,
+               "a call quoted without escapes stays content: " + streamed);
+    }
+    {
         // A forced call: the prompt holds `[TOOL_CALLS]get_weather[ARGS]`.
         std::string streamed;
         auto terminal = run(R"({"city": "Lima"}[TOOL_CALLS]f[ARGS]{})", streamed, "get_weather");

@@ -1681,6 +1681,55 @@ std::optional<std::string> close_trailing_containers(std::string_view json) {
     return closed;
 }
 
+std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
+    constexpr auto is_space_byte = [](char byte) {
+        return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+    };
+    std::string out;
+    out.reserve(json.size() + 16);
+    bool in_string = false;
+    bool escaped   = false;
+    bool changed   = false;
+    for (std::size_t at = 0; at < json.size(); ++at) {
+        const char byte = json[at];
+        if (!in_string) {
+            out.push_back(byte);
+            in_string = byte == '"';
+            continue;
+        }
+        if (escaped) {
+            escaped = false;
+            out.push_back(byte);
+            continue;
+        }
+        if (byte == '\\') {
+            escaped = true;
+            out.push_back(byte);
+            continue;
+        }
+        if (byte != '"') {
+            out.push_back(byte);
+            continue;
+        }
+        // A quote inside a string ends it only where JSON can go on: past whitespace, a comma, a
+        // colon, a closer or the end of the text. Any other quote is content the model left
+        // unescaped (`"say "hi" to me"`).
+        std::size_t next = at + 1;
+        while (next < json.size() && is_space_byte(json[next])) { ++next; }
+        const bool ends = next == json.size() || json[next] == ',' || json[next] == ':' ||
+                          json[next] == '}' || json[next] == ']';
+        if (ends) {
+            in_string = false;
+            out.push_back(byte);
+        } else {
+            out.append("\\\"");
+            changed = true;
+        }
+    }
+    if (!changed) { return std::nullopt; }
+    return out;
+}
+
 bool CallJson::take(char byte) {
     if (in_string_ && !escaped_ && static_cast<unsigned char>(byte) < 0x20) {
         // A raw control byte inside a string is not JSON as written; escape it so the call survives.

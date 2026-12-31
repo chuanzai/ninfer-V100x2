@@ -119,10 +119,28 @@ void Mistral5ToolCallDecoder::begin_arguments() {
 bool Mistral5ToolCallDecoder::read_call(bool ended) {
     Json arguments = text::parse_exact_json(arguments_.text());
     bool repaired  = arguments_.repaired();
-    if (!arguments.is_object() && ended) {
-        if (const auto closed = close_trailing_containers(arguments_.text())) {
-            arguments = text::parse_exact_json(*closed);
+    if (!arguments.is_object()) {
+        // A quote the model left unescaped inside a string breaks the JSON as written; the call
+        // is read from the escaped text when that is all it takes.
+        const std::optional<std::string> escaped = escape_inner_string_quotes(arguments_.text());
+        std::vector<std::string> candidates;
+        if (escaped) { candidates.push_back(*escaped); }
+        if (ended) {
+            if (escaped) {
+                if (const auto closed = close_trailing_containers(*escaped)) {
+                    candidates.push_back(*closed);
+                }
+            }
+            if (const auto closed = close_trailing_containers(arguments_.text())) {
+                candidates.push_back(*closed);
+            }
+        }
+        for (const std::string& candidate : candidates) {
+            Json parsed = text::parse_exact_json(candidate);
+            if (!parsed.is_object()) { continue; }
+            arguments = std::move(parsed);
             repaired  = true;
+            break;
         }
     }
     const std::string name(trim(name_));
