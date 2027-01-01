@@ -7,6 +7,7 @@ or against each other as a benchmark. [Send a report](#send-a-report) to add a c
 
 | Card | OS | Model | Workload | Report |
 |---|---|---|---|---|
+| RTX 3090 and RTX 4060 Laptop GPU | see report | full calibration | clock and power readings during failed runs | [GPU calibration](#gpu-calibration-under-load) |
 | RTX 5070 Ti, 16 GB | Windows 11 | Qwen3.8-27B GSQ-RCO IQ3_S, Swift 1.5 IQ3_S | single requests to 104K tokens, against llama.cpp | [RTX 5070 Ti](#rtx-5070-ti-windows-11) |
 | RTX 5070 Ti, 16 GB | Windows | Ternary Bonsai 2.5 27B PQ2_0 | a 9,329-token prompt and a 9,962-token answer with MTP 3 in a 200,000-token window | [RTX 5070 Ti: Bonsai 2.5](#rtx-5070-ti-ternary-bonsai-25) |
 | RTX 5070 Ti and RTX 5060 Ti, 16 GB each | Windows 11 | Mistral 5 Nano MXFP4 | Server startup and generation with host experts and tensor parallelism | [Mistral 5 Nano](#mistral-5-nano-on-an-rtx-5070-ti-and-an-rtx-5060-ti) |
@@ -40,8 +41,26 @@ or against each other as a benchmark. [Send a report](#send-a-report) to add a c
 | RTX PRO 6000 Blackwell Workstation Edition, 96 GB | Windows 11, WSL2 | Mistral 5 Nano Uncensored MXFP4 | per-slot and paired CUDA graphs, two concurrent requests and a million-token prompt | [Mistral 5 Nano on RTX PRO 6000](#mistral-5-nano-on-rtx-pro-6000) |
 | RTX 3090, 24 GB | not given | DeepSeek-V4.1-Flash 1214 Q2_K-Fast | host experts and DSpark: no loop adapter, 0xMagnus's, early exit, Jason Titus's | [RTX 3090: DeepSeek-V4.1 loop adapters](#rtx-3090-deepseek-v41-loop-adapters) |
 | GTX 1080, 8 GB | Linux | Neutrino-2 | code, tool calls and an image at 130 W with DSpark | [GTX 1080](#neutrino-2-on-a-gtx-1080) |
+| P102-100 | Ubuntu 24.04 | Qwen4-35B-A3B GSQ-RCO IQ3_XXS Uncensored | decode on a Xeon E5-2680 v2 host | [P102-100](#p102-100-qwen4-35b-a3b) |
 | RTX 3090, 24 GB, two | not given | Mistral 5 Flash 422B-A24B | IQ3_XXS with host experts and MXFP4 with disk experts | [Two RTX 3090 cards](#mistral-5-flash-on-two-rtx-3090-cards) |
 | RTX 4090, 24 GB | Windows 11 | Mistral 5 Nano OrbitQuant STQ 3-bit | 1,598 messages with and without images, a 32-item suite and retrieval at 480K | [RTX 4090 with DDR4](#mistral-5-nano-on-an-rtx-4090-with-ddr4) |
+
+## GPU calibration under load
+
+The [RTX 3090 report](https://github.com/iamwavecut/ninfer-all/issues/1712#issuecomment-8222745913)
+used build `a477908ed` with a fixed 280 W limit. Three runs measured 390 keys each.
+The final check rejected all three after 302 to 311 seconds.
+The user observed 270 to 705 MHz before the runs and about 1725 MHz under load.
+The log did not identify which rate or power reading triggered the rejection.
+With the GPU warmup, the same author's RTX 3090 at 280 W
+[completed two runs](https://github.com/iamwavecut/ninfer-all/pull/1803), one cold and one warm. Each stored 88 keys.
+The largest drift was 2.86% and 2.33%.
+
+The [RTX 4060 Laptop GPU report](https://github.com/iamwavecut/ninfer-all/issues/1712#issuecomment-8249678213)
+used build `03e243946` on AC power. Three server starts with `--device-profile calibrate` failed in 17.8 to 17.9 seconds.
+The SM clock reached 2655 MHz within two seconds. The effective limit rose from 115 W to 138.3 W.
+That change alone exceeded the previous 12% tolerance.
+See [GPU warmup and stability](https://iamwavecut.github.io/ninfer-all/docs/device-profiles.html#gpu-warmup-and-stability) for the current checks.
 
 ## RTX 5070 Ti, Windows 11
 
@@ -316,9 +335,8 @@ on disk, in host memory and on the GPU.
 Reported by @spk-c in [iamwavecut/ninfer-all#96](https://github.com/iamwavecut/ninfer-all/issues/96)
 and its [follow-up](https://github.com/iamwavecut/ninfer-all/issues/96#issuecomment-6297428000),
 17 to 20 October 2026: Qwen Code sessions with tool calls on an RTX 4090 (24 GB) under Windows.
-Both setups used automatic message checkpoints. The commands below use the current syntax.
-These sessions used the checkpoint catalog. To select it today, use
-`--use-original-prefix-caching`. The `--derive-session-keys` option keeps the selected cache.
+These sessions used the checkpoint catalog and automatic message checkpoints. The commands
+below use current options. The tree now handles the same traffic.
 
 ### DFlash2 5, Qwen3.8-27B IQ3_S
 
@@ -331,7 +349,7 @@ The first session served Qwen3.8-27B GSQ-RCO IQ3_S with:
   --max-context 131072 --kv-capacity 131072 --kv-dtype rk8v4 `
   --gdn-state-fp16 --max-concurrency 1 `
   --spec dflash2 --draft-tokens 5 `
-  --kv-lease-growth --use-original-prefix-caching --derive-session-keys `
+  --kv-lease-growth --derive-session-keys `
   --vision --vision-residency overlay
 ```
 
@@ -408,7 +426,7 @@ ninfer-serve.exe swift-qwen38-rco-iq3s.ninfer `
   --host 127.0.0.1 --port 18006 --model-id qwen3.8-27b `
   --kv-dtype rk4v4 --spec mtp --draft-tokens 3 --mtp-attention-window 4096 --lm-head-draft `
   --max-context 262144 --default-max-tokens 32768 --kv-capacity auto --max-concurrency 4 `
-  --use-alt-prefix-caching --host-cache-mib 6144 --concurrent-prefill --structured-output `
+  --host-cache-mib 6144 --concurrent-prefill --structured-output `
   --gdn-state-fp16 --vision --vision-residency overlay `
   --model-suspend --sleep-idle-seconds 900 --recover-invariant-failures --stats-port 18007 `
   --request-log-jsonl req.jsonl --request-log-max-mib 200 --request-log-keep 3
@@ -1314,6 +1332,17 @@ The requests used low reasoning effort, temperature zero and seed 42.
 
 The code passed the unit tests. The tool call matched the expected JSON.
 The model read the code and all three bar values correctly.
+
+## P102-100: Qwen4-35B-A3B
+
+[iamicebomb](https://github.com/iamwavecut/ninfer-all/issues/1798#issuecomment-8268655206) ran
+`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Uncensored-ninfer-v3.ninfer` on a P102-100 mining card (`sm_61`)
+under Ubuntu 24.04 with a Xeon E5-2680 v2 and measured 30 tok/s in decode.
+
+Calibration had first ended with `GPU throughput or power limit changed`. The reporter then
+[rebuilt the engine and warms the GPU](https://github.com/iamwavecut/ninfer-all/issues/1798#issuecomment-8268600126)
+with 300 copies of 64 MiB before a run.
+The report gives no card memory, expert placement, drafts or prompt length.
 
 ## Mistral 5 Flash on two RTX 3090 cards
 

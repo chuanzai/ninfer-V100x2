@@ -127,14 +127,8 @@ struct ServeOptions {
     SpeculativeOptions speculative;
     bool ngram_native_sessions = false;
     ContextCacheOptions context_cache;
-    // The option that named the hybrid prefix cache (--use-alt-prefix-caching or one of its
-    // settings, --prefix-cache-file only when no other does); empty when it is the default. A
-    // family without the hybrid cache refuses it, except --prefix-cache-file in the families with
-    // an Engine core of their own, which save their own cache to it.
+    // Record a tree-only option first. Image stores also support --prefix-cache-file.
     std::string hybrid_cache_flag;
-    // The option that selected the checkpoint catalog beside --prefix-cache-file, which only the
-    // families with an Engine core of their own then accept.
-    std::string catalog_cache_flag;
     bool enable_vision      = false;
     VisionResidency vision_residency            = VisionResidency::Auto;
     std::uint32_t vision_max_merged_tokens = 16384;
@@ -276,6 +270,9 @@ struct ServeOptions {
     // --unconstrained-response-format: without structured_output, generate a JSON or JSON Schema
     // request unconstrained instead of refusing it, for clients that always send a format.
     bool unconstrained_response_format = false;
+    // --strict-tools: the tools whose arguments stay under their schema without asking for it, for
+    // clients that never send `strict` or send false on every tool; needs structured_output.
+    ninfer::StrictTools strict_tools = ninfer::StrictTools::Declared;
     // --no-structured-output-instruction: a request with a response format keeps its messages as
     // sent, without the leading format instruction; the token grammar alone enforces the format.
     bool structured_output_instruction = true;

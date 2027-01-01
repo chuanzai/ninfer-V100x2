@@ -294,7 +294,7 @@ A slot identifies a conversation. In the prefix tree the slot refers to its chec
 without copying KV. There is one public slot per lane by default. With an explicit
 `--max-private-continuations` limit the tree can keep more slots than active lanes.
 A continued conversation can reuse its slot. A new one takes an empty slot or replaces
-an inactive session. In the checkpoint catalog each private cell has a slot.
+an inactive session.
 `GET /slots` reads only published state and does not wait on the GPU.
 
 ```json
@@ -332,9 +332,7 @@ prefix reuses, including from its checkpoints. A snapshot restores only on a ser
 model artifact, weight formats, KV dtype, speculative backend, draft tokens and draft head; DFlash
 servers do not support persistence.
 
-A catalog restore that finds the device's pages or state images held releases the least recently used
-retained sessions and prefixes until its own fits, as a new request would, also while other requests
-run; it is refused only when the running requests leave too little. Files are written to a temporary
+The server writes the bytes to a temporary
 name and renamed, and end with their length and a checksum, which restore verifies before it
 allocates anything. Up to eight threads copy, hash and read a deep session's bytes. A save returns
 once the operating system has the file in its page cache, before the drive does.
@@ -357,7 +355,7 @@ Save reads any device-only pages directly into the file image. Keep the same bui
 modification time, adapters and execution settings. Erase removes the slot association and
 its exclusive checkpoints. Other branches can still reuse shared pages.
 
-Use `--use-original-prefix-caching` to read catalog files. The formats are separate.
+Use release `2026-12-31.6` for old catalog files. The server refuses to restore or overwrite these files.
 Slot files require prefix reuse. The disk tier (`--disk-kv-path`) uses the prompt digest
 to identify evicted conversations.
 
@@ -470,7 +468,7 @@ they advance during a long request rather than at its completion, and their rati
 | `ninfer:context_transfer_bytes_total{object,direction}` | counter | context-cache bytes moved between Device and Host: `object` `state`, `main_kv` or `backend_kv`, `direction` `d2h` or `h2d`. The prefix tree counts each transferred partial tail as one page per enabled pool. The totals exclude slab padding. |
 | `ninfer:context_transfer_seconds_total` | counter | time admissions waited for context-cache transfers |
 | `ninfer:context_historical_fork_hits_total` | counter | admissions that forked a historical checkpoint instead of the latest endpoint |
-| `ninfer:context_occupancy{pool}` | gauge | `device_state_slots`, `host_state_slots`, `device_main_kv_pages`, `device_backend_kv_pages`, `device_kv_tokens`, `host_kv_bytes` in use; an Engine without KV pages (every family but the Qwen3.5-core models, unless `--kv-page-budget` gives it a pool) has only `device_kv_tokens` and `host_kv_bytes` |
+| `ninfer:context_occupancy{pool}` | gauge | `device_state_slots`, `host_state_slots`, `device_main_kv_pages`, `device_backend_kv_pages`, `device_kv_tokens`, `host_kv_bytes` in use, and `host_pinned_bytes`, the host memory the cache holds for its entries and for more; an Engine without KV pages (every family but the Qwen3.5-core models, unless `--kv-page-budget` gives it a pool) has only `device_kv_tokens`, `host_kv_bytes` and `host_pinned_bytes` |
 | `ninfer:gpu_utilization_percent{device}` | gauge | share of NVML's last sample period in which a kernel ran, 0-100 |
 | `ninfer:gpu_memory_utilization_percent{device}` | gauge | share of that period in which device memory was read or written, 0-100 |
 | `ninfer:gpu_memory_used_bytes{device}`, `ninfer:gpu_memory_total_bytes{device}` | gauge | device memory in use by all processes, and the device's total |

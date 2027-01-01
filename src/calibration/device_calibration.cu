@@ -1,6 +1,8 @@
 #include "calibration/device_calibration.h"
 
+#include "calibration/route_bands.h"
 #include "calibration/route_catalog.h"
+#include "calibration/route_timing.h"
 #include "ops/common/device_route_scope.h"
 #include "ops/softmax_attention/dense/causal_cache/pv_route.h"
 
@@ -340,7 +342,7 @@ public:
 
     // Flush L2 before a sample, or repeat the same product immediately for a reuse trial.
     // An unsupported launch returns infinity.
-    double median_us(const std::function<void(cudaStream_t)>& launch, bool resident = false) {
+    double measure_us(const std::function<void(cudaStream_t)>& launch, bool resident, bool extra) {
         try {
             for (int index = 0; index < options_.warmup; ++index) {
                 flush();
@@ -348,8 +350,9 @@ public:
             }
             CUDA_CHECK(ninfer::wait_for_device());
             std::vector<float> samples;
-            samples.reserve(static_cast<std::size_t>(options_.repeat));
-            for (int index = 0; index < options_.repeat; ++index) {
+            const auto count = static_cast<std::size_t>(options_.repeat) * (extra ? 3 : 1);
+            samples.reserve(count);
+            for (std::size_t index = 0; index < count; ++index) {
                 if (resident) {
                     launch(nullptr);
                 } else {
@@ -363,8 +366,7 @@ public:
                 CUDA_CHECK(cudaEventElapsedTime(&ms, start_, stop_));
                 samples.push_back(ms);
             }
-            std::sort(samples.begin(), samples.end());
-            return 1000.0 * samples[samples.size() / 2];
+            return 1000.0 * timing::block_time(samples, options_.startup != nullptr);
         } catch (const std::exception&) {
             cudaGetLastError();
             ninfer::wait_for_device();
@@ -393,7 +395,7 @@ struct Family {
     std::string key;
     std::vector<std::int32_t> widths;
     std::function<void(std::int32_t, cudaStream_t)> run;
-    // Compare the BF16 (or exact FP32 or integer) output between the compiled route and each
+    // Compare the BF16 (or exact FP32 or integer) output between the reference and each
     // candidate. A schedule that computes something else must never win on speed.
     std::function<std::pair<const void*, std::size_t>(std::int32_t)> output;
     // Restores any state a run accumulates into (a residual) before a checked run.
@@ -405,6 +407,9 @@ struct Family {
     std::vector<std::string> candidates{}; // Shape-specific alternatives to catalog candidates.
     bool resident = false;
     DeviceBuffer* device_reference = nullptr;
+    // Some exact shapes inherit a generic schedule until explicitly overridden.
+    std::string_view fallback_key{};
+    std::function<std::string_view(int)> reference_schedule{};
 };
 
 // Wide share trials can return tens of MiB. Keep each exact reference on the device,
@@ -484,7 +489,7 @@ void run_once(const Family& family, std::int32_t width) {
     CUDA_CHECK(ninfer::wait_for_device());
 }
 
-// Whether the forced `candidate` runs and computes what the compiled route did.
+// Whether the forced `candidate` runs and computes what the reference did.
 bool computes_reference(const Family& family, std::int32_t width, const std::string& candidate,
                         const std::vector<float>& reference, const CalibrationOptions& options) {
     if (!family.output) { return true; }
@@ -522,31 +527,67 @@ bool computes_reference(const Family& family, std::int32_t width, const std::str
     return true;
 }
 
-// Times the compiled choice and every catalog candidate at each width and turns the winners into
-// bands. An empty schedule is the compiled route; a candidate replaces it where replaces_compiled()
-// says so of the products the key steers, one family each. A key whose every width keeps the
-// compiled route is still returned (one compiled band): the stored entry then records that this
-// device measured the compiled route best, which overrides a built-in profile's choice for the key.
-// Empty only when `only` excludes the key.
+using timing::Times;
+using timing::Trial;
+
+void record_confirmation(const std::string& key, int width, const CalibrationOptions& options,
+                         const Times& first, const Times& second, Trial& trial) {
+    const auto [accepted, split, gain, spread] =
+        timing::confirm(first, second, trial, options.startup ? options.margin / 2 : options.margin);
+    if (options.confirmations) {
+        auto& stats = (*options.confirmations)[key];
+        ++stats.pairs;
+        stats.rejected += !accepted;
+        stats.split += split;
+        stats.min_gain_bp = std::min(stats.min_gain_bp, gain);
+        stats.max_spread_bp = std::max(stats.max_spread_bp, spread);
+    }
+    if (options.detail) {
+        char line[320];
+        std::snprintf(line, sizeof(line),
+                      "%s w=%d %s confirmation gain=%d bp spread=%d bp split=%d accepted=%d",
+                      key.c_str(), width, trial.name.empty() ? "compiled" : trial.name.c_str(), gain, spread,
+                      int(split), int(accepted));
+        report(options, line);
+    }
+}
+
+// Keep the same defaults and previously validated dependencies as inference.
+// Never install the raw sweep, which also contains unconfirmed widths.
+void install_trials(const ops::DeviceRouteProfile& measured, const CalibrationOptions& options) {
+    auto active = std::make_shared<ops::DeviceRouteProfile>();
+    if (options.defaults) { *active = *options.defaults; }
+    apply_decisions(*active, measured, options.defaults);
+    ops::install_device_route_profile(std::move(active));
+}
+
+const char* label(const std::string& name) { return name.empty() ? "compiled" : name.c_str(); }
+
+// Always time the unforced dispatch first. A named incumbent also competes
+// against the explicit kernel fallback, with the same checks as any candidate.
 std::vector<ops::DeviceRouteBand> sweep_together(const std::vector<const Family*>& families,
                                                  Timer& timer, const CalibrationOptions& options) {
     const std::string& key = families.front()->key;
     std::vector<ops::DeviceRouteBand> bands;
     if (!options.only.empty() && key.rfind(options.only, 0) != 0) { return bands; }
-    const auto time_all = [&](std::int32_t width, std::vector<double>& us) {
-        for (std::size_t i = 0; i < families.size(); ++i) {
-            us[i] += timer.median_us([&](cudaStream_t stream) { families[i]->run(width, stream); },
-                                     families[i]->resident);
+    const auto time_all = [&](std::int32_t width, bool extra) {
+        Times us;
+        for (const Family* family : families) {
+            us.push_back(timer.measure_us([&](cudaStream_t stream) { family->run(width, stream); },
+                                          family->resident, extra));
         }
-    };
-    const auto total = [](const std::vector<double>& us) {
-        return std::accumulate(us.begin(), us.end(), 0.0);
+        return us;
     };
     for (const std::int32_t width : families.front()->widths) {
         if (options.expired()) { break; }
-        std::vector<double> compiled(families.size());
-        time_all(width, compiled);
-        if (options.startup && !std::isfinite(total(compiled))) { return bands; }
+        const auto& family = *families.front();
+        const std::string_view base_key =
+            !family.fallback_key.empty() && !ops::device_route_measured(key, width)
+                ? family.fallback_key : std::string_view(key);
+        const std::string incumbent(family.reference_schedule
+            ? family.reference_schedule(width) : ops::device_route_schedule(base_key, width));
+        const Times reference = time_all(width, false);
+        if (options.startup && !std::isfinite(timing::total_us(reference))) { return bands; }
         std::vector<std::vector<float>> references(families.size());
         for (std::size_t i = 0; i < families.size(); ++i) {
             if (!families[i]->output) { continue; }
@@ -560,12 +601,15 @@ std::vector<ops::DeviceRouteBand> sweep_together(const std::vector<const Family*
                 references[i] = checked_output(*families[i], width);
             }
         }
-        std::vector<double> best_us = compiled;
-        std::string best;
-        for (const std::string& candidate :
-             (families.front()->candidates.empty()
-                  ? calibration_candidates(key, ops::current_device_tier())
-                  : families.front()->candidates)) {
+        std::vector<Trial> trials;
+        auto candidates = families.front()->candidates;
+        if (candidates.empty()) { candidates = calibration_candidates(key, ops::current_device_tier()); }
+        if (!incumbent.empty() &&
+            std::find(candidates.begin(), candidates.end(), "") == candidates.end()) {
+            candidates.emplace_back();
+        }
+        for (const std::string& candidate : candidates) {
+            if (candidate == incumbent) { continue; }
             if (options.expired()) { return bands; }
             const ops::DeviceRouteForce force(key, candidate);
             bool valid = true;
@@ -573,83 +617,59 @@ std::vector<ops::DeviceRouteBand> sweep_together(const std::vector<const Family*
                 valid = computes_reference(*families[i], width, candidate, references[i], options);
             }
             if (!valid) { continue; }
-            std::vector<double> us(families.size());
-            time_all(width, us);
+            auto us = time_all(width, false);
             for (std::size_t i = 0; options.detail && i < families.size(); ++i) {
                 char line[256];
-                std::snprintf(line, sizeof(line), "%s w=%d %s %.1f us (compiled %.1f us) %s%s",
-                              key.c_str(), width, candidate.c_str(), us[i], compiled[i],
+                std::snprintf(line, sizeof(line), "%s w=%d %s %.1f us (reference %.1f us) %s%s",
+                              key.c_str(), width, label(candidate), us[i], reference[i],
                               families[i]->resident ? "reuse " : "cold ",
                               families[i]->exact_f32 ? "fp32" : families[i]->exact_bf16 ? "bf16" : "");
                 report(options, line);
             }
-            if (replaces_compiled(compiled, us, options.margin) && total(us) < total(best_us)) {
-                best_us = us;
-                best    = candidate;
+            trials.push_back({candidate, std::move(us), {}, {}});
+        }
+        const bool startup = options.startup != nullptr;
+        timing::shortlist(trials, reference, options.margin, startup);
+        if (!trials.empty()) {
+            const bool extra = !startup && timing::refine(trials, reference, options.margin);
+            const auto time_trial = [&](const Trial& trial) {
+                const ops::DeviceRouteForce force(key, trial.name);
+                return time_all(width, extra);
+            };
+            // Reverse the entire second pass offline. Each contender sees the same
+            // reference and the same mean position even when clocks drift linearly.
+            const Times first = time_all(width, extra);
+            for (auto& trial : trials) { trial.first = time_trial(trial); }
+            Times second;
+            if (startup) { second = time_all(width, false); }
+            for (auto it = trials.rbegin(); it != trials.rend(); ++it) {
+                it->second = time_trial(*it);
+            }
+            if (!startup) { second = time_all(width, extra); }
+            for (auto& trial : trials) {
+                record_confirmation(key, width, options, first, second, trial);
             }
         }
-        // Keep the interleaved timing order. The per-product slowdown guard and the margin
-        // apply to the sum of both passes. Record each pass separately for the report.
-        if (!best.empty()) {
-            std::vector<double> a(families.size()), b(families.size());
-            std::vector<double> a2(families.size()), b2(families.size());
-            time_all(width, a);
-            {
-                const ops::DeviceRouteForce force(key, best);
-                time_all(width, b);
-            }
-            time_all(width, a2);
-            {
-                const ops::DeviceRouteForce force(key, best);
-                time_all(width, b2);
-            }
-            const auto passes = [&](const auto& x, const auto& y) {
-                return replaces_compiled(x, y, options.margin / 2);
-            };
-            const bool split = passes(a, b) != passes(a2, b2);
-            const auto gain = [&](const auto& x, const auto& y) {
-                const double ratio = total(y) / total(x);
-                return std::isfinite(ratio) ? int(std::lround(10000 * (1 - std::min(ratio, 2.0))))
-                                            : -10000;
-            };
-            const int spread = std::abs(gain(a, b) - gain(a2, b2));
-            for (std::size_t i = 0; i < families.size(); ++i) {
-                a[i] += a2[i];
-                b[i] += b2[i];
-            }
-            const bool accepted = passes(a, b);
-            if (options.confirmations) {
-                auto& stats = (*options.confirmations)[key];
-                ++stats.pairs;
-                stats.rejected += !accepted;
-                stats.split += split;
-                stats.min_gain_bp = std::min(stats.min_gain_bp, gain(a, b));
-                stats.max_spread_bp = std::max(stats.max_spread_bp, spread);
-            }
-            if (options.detail) {
-                char line[320];
-                std::snprintf(line, sizeof(line),
-                              "%s w=%d %s confirmation gain=%d bp spread=%d bp split=%d accepted=%d",
-                              key.c_str(), width, best.c_str(), gain(a, b), spread, int(split),
-                              int(accepted));
-                report(options, line);
-            }
-            if (!accepted) {
-                best.clear();
-                best_us = compiled;
-            }
-        }
+        const Trial* selected = timing::winner(trials);
+        const auto& best = selected ? selected->name : incumbent;
+        const auto& best_us = selected ? selected->screen : reference;
         for (std::size_t i = 0; i < families.size(); ++i) {
-            char line[256];
-            std::snprintf(line, sizeof(line), "%s w=%d compiled %.1f us -> %s %.1f us", key.c_str(),
-                          width, compiled[i], best.empty() ? "compiled" : best.c_str(), best_us[i]);
+            char line[320];
+            std::snprintf(line, sizeof(line), "%s w=%d reference %s %.1f us -> %s %.1f us %s",
+                          key.c_str(), width, label(incumbent), reference[i], label(best), best_us[i],
+                          selected ? "confirmed" : "retained");
             report(options, line);
         }
-        if (!bands.empty() && bands.back().schedule == best) {
-            bands.back().last = width;
-        } else {
-            bands.push_back({width, best});
+        // Never extend a win back across a different built-in schedule.
+        if (selected) {
+            for (const auto& band : defaults_for(options.defaults, base_key)) {
+                if (band.last >= width) { break; }
+                if (bands.empty() || bands.back().last < band.last) {
+                    append_band(bands, band.last, "builtin");
+                }
+            }
         }
+        append_band(bands, width, selected ? best : "builtin");
     }
     return bands;
 }
@@ -659,29 +679,16 @@ std::vector<ops::DeviceRouteBand> sweep(const Family& family, Timer& timer,
     return sweep_together({&family}, timer, options);
 }
 
-// The bands where both sweeps chose `schedule`, compiled elsewhere.
-std::vector<ops::DeviceRouteBand> common_bands(const std::vector<std::int32_t>& widths,
-                                               const std::vector<ops::DeviceRouteBand>& first,
-                                               const std::vector<ops::DeviceRouteBand>& second,
-                                               std::string_view chosen) {
-    const auto schedule_at = [](const std::vector<ops::DeviceRouteBand>& bands,
-                                std::int32_t width) -> std::string_view {
-        for (const auto& band : bands) {
-            if (width <= band.last) { return band.schedule; }
-        }
-        return {};
-    };
-    std::vector<ops::DeviceRouteBand> result;
-    for (const std::int32_t width : widths) {
-        const std::string schedule =
-            schedule_at(first, width) == chosen && schedule_at(second, width) == chosen
-                ? std::string(chosen)
-                : "";
-        if (!result.empty() && result.back().schedule == schedule) {
-            result.back().last = width;
-        } else {
-            result.push_back({width, schedule});
-        }
+// The hyper-connection override must beat the incumbent with both hot and cold data.
+Bands common_bands(const Bands& first, const Bands& second) {
+    Bands result;
+    auto a = first.begin();
+    auto b = second.begin();
+    while (a != first.end() && b != second.end()) {
+        const int last = std::min(a->last, b->last);
+        append_band(result, last, a->schedule == b->schedule ? a->schedule : "builtin");
+        if (a->last == last) { ++a; }
+        if (b->last == last) { ++b; }
     }
     return result;
 }
@@ -811,212 +818,58 @@ void calibrate_gguf_projection(ops::DeviceRouteProfile& profile, Timer& timer,
     if (!bands.empty()) { profile.routes[key] = std::move(bands); }
 }
 
-// A format route has to work across shapes. Time the sum, but veto a schedule that
-// loses more than 3% on any individual projection in the interleaved recheck.
+// A format route steers every shape. Use one product per shape so that the ordinary
+// per-product veto, exact output checks and finalist comparisons cover all of them.
 void calibrate_q8_vector(ops::DeviceRouteProfile& profile, Timer& timer,
-                         const CalibrationOptions& options) {
-    namespace g           = ops::gguf;
-    const std::string key = "gguf_vector/q8_0";
+                         const CalibrationOptions& options, bool fused) {
+    namespace g = ops::gguf;
+    const std::string key = fused ? "gguf_vector_fused/q8_0" : "gguf_vector/q8_0";
     if (!key.starts_with(options.only)) { return; }
 
-    struct Probe {
-        int rows, k;
-        DeviceBuffer activation;
-    };
-
-    // Q8_0 blocks are independent of row length. Reuse the largest projection's
-    // packed blocks for every shape, keeping only the activations separate.
     constexpr int kVocab = 129280;
-    const auto weight    = gguf_vector_weight(QType::GGUF_Q8_0, kVocab, 4096);
-    std::vector<Probe> probes;
-    constexpr std::pair<int, int> shapes[] = {{1792, 5120},  {4608, 5120},  {5120, 8192},
-                                              {14336, 5120}, {12288, 2048}, {kVocab, 4096}};
-    for (const auto& [rows, k] : shapes) {
-        probes.push_back({rows, k, DeviceBuffer(g::vector_activation_bytes(k, 8))});
-    }
-    auto input = bf16_buffer(8192 * 8);
-    DeviceBuffer output(kVocab * 8 * sizeof(float));
-    auto& bands = profile.routes[key];
-    for (int t = 1; t <= 8; ++t) {
-        for (auto& p : probes) {
-            g::quantize_vector_activation(static_cast<const __nv_bfloat16*>(input.p), p.k, t,
-                                          nullptr, p.activation.p, nullptr);
-        }
-        const auto run = [&](const Probe& p, cudaStream_t stream) {
-            g::vector_product(
-                g::GgmlType::Q8_0, weight.weight.qdata, p.k / 32 * 34, p.rows, p.k, p.activation.p,
-                t, {.f32 = static_cast<float*>(output.p), .column_stride = p.rows}, stream);
-        };
-        const auto measure = [&](const std::string& name, const auto& launch) {
-            const ops::DeviceRouteForce force(key, name);
-            return timer.median_us(launch);
-        };
-        const auto all = [&](cudaStream_t stream) {
-            for (const auto& p : probes) { run(p, stream); }
-        };
-        const double base = measure("", all);
-        std::string best;
-        double fastest = base;
-        for (const auto& candidate : calibration_candidates(key, ops::current_device_tier())) {
-            const double us = measure(candidate, all);
-            if (options.detail) {
-                char line[160];
-                std::snprintf(line, sizeof(line), "%s w=%d %s %.2f us (compiled %.2f us)",
-                              key.c_str(), t, candidate.c_str(), us, base);
-                report(options, line);
-            }
-            if (!std::isfinite(base) || !(us < base * (1.0 - options.margin) && us < fastest)) {
-                continue;
-            }
-            double compiled = 0, trial = 0;
-            bool valid = true;
-            for (const auto& p : probes) {
-                const auto single = [&](cudaStream_t stream) { run(p, stream); };
-                const auto result = [&](const std::string& name) {
-                    const ops::DeviceRouteForce force(key, name);
-                    single(nullptr);
-                    std::vector<float> values(t * p.rows);
-                    CUDA_CHECK(ninfer::copy_and_wait(values.data(), output.p,
-                                                     values.size() * sizeof(float),
-                                                     cudaMemcpyDeviceToHost));
-                    return values;
-                };
-                const auto reference = result("");
-                const auto actual    = result(candidate);
-                if (std::memcmp(reference.data(), actual.data(),
-                                reference.size() * sizeof(float)) != 0) {
-                    report(options, key + " " + candidate + " rejected on FP32 mismatch");
-                    valid = false;
-                    break;
-                }
-                const double a0 = measure("", single);
-                const double b0 = measure(candidate, single);
-                const double b1 = measure(candidate, single);
-                const double a1 = measure("", single);
-                if (!std::isfinite(a0 + a1 + b0 + b1) || b0 + b1 > (a0 + a1) * 1.03) {
-                    valid = false;
-                    break;
-                }
-                compiled += a0 + a1;
-                trial += b0 + b1;
-            }
-            if (valid && trial < compiled * (1.0 - options.margin / 2)) {
-                best    = candidate;
-                fastest = us;
-            }
-        }
-        char line[160];
-        std::snprintf(line, sizeof(line), "%s w=%d compiled %.2f us -> %s %.2f us", key.c_str(), t,
-                      base, best.empty() ? "compiled" : best.c_str(), fastest);
-        report(options, line);
-        if (!bands.empty() && bands.back().schedule == best) {
-            bands.back().last = t;
-        } else {
-            bands.push_back({t, best});
-        }
-    }
-}
-
-void calibrate_q8_vector_fused(ops::DeviceRouteProfile& profile, Timer& timer,
-                               const CalibrationOptions& options) {
-    namespace g           = ops::gguf;
-    const std::string key = "gguf_vector_fused/q8_0";
-    if (!key.starts_with(options.only)) { return; }
-
-    struct Probe {
-        int rows, k;
-        DeviceBuffer activation;
-    };
-
     constexpr int kMaxRows = 17408;
-    const auto weight      = gguf_vector_weight(QType::GGUF_Q8_0, kMaxRows * 2, 5120);
-    std::vector<Probe> probes;
-    constexpr std::pair<int, int> shapes[] = {
-        {6144, 2048}, {11008, 4096}, {14336, 5120}, {kMaxRows, 5120}};
-    for (const auto& [rows, k] : shapes) {
-        probes.push_back({rows, k, DeviceBuffer(g::vector_activation_bytes(k, 8))});
-    }
-    auto input = bf16_buffer(5120 * 8);
-    DeviceBuffer output(static_cast<std::size_t>(kMaxRows) * 8 * sizeof(std::uint16_t));
-    auto& bands = profile.routes[key];
-    for (int t = 1; t <= 8; ++t) {
-        for (auto& p : probes) {
-            g::quantize_vector_activation(static_cast<const __nv_bfloat16*>(input.p), p.k, t,
-                                          nullptr, p.activation.p, nullptr);
+    using Shape = std::pair<int, int>;
+    constexpr Shape plain[] = {{1792, 5120}, {4608, 5120}, {5120, 8192},
+                               {14336, 5120}, {12288, 2048}, {kVocab, 4096}};
+    constexpr Shape gate[] = {{6144, 2048}, {11008, 4096}, {14336, 5120}, {kMaxRows, 5120}};
+    const auto shapes = fused ? std::span<const Shape>(gate) : std::span<const Shape>(plain);
+    const auto weight = gguf_vector_weight(QType::GGUF_Q8_0, fused ? kMaxRows * 2 : kVocab,
+                                           fused ? 5120 : 4096);
+    auto input = bf16_buffer((fused ? 5120 : 8192) * 8);
+    DeviceBuffer output(8 * (fused ? kMaxRows * sizeof(std::uint16_t) : kVocab * sizeof(float)));
+    std::vector<DeviceBuffer> activations;
+    std::vector<Family> products;
+    for (const auto& shape : shapes) {
+        const int rows = shape.first, k = shape.second;
+        // The scale plane starts after the last column. A shorter width cannot
+        // read a prefix of the eight-column allocation.
+        const auto first = activations.size();
+        for (int t = 1; t <= 8; ++t) {
+            activations.emplace_back(g::vector_activation_bytes(k, t));
+            g::quantize_vector_activation(static_cast<const __nv_bfloat16*>(input.p), k, t,
+                                          nullptr, activations.back().p, nullptr);
         }
-        const auto run = [&](const Probe& p, cudaStream_t stream) {
-            g::vector_swiglu(g::GgmlType::Q8_0, weight.weight.qdata, p.k / 32 * 34, p.rows, p.k,
-                             p.activation.p, t, static_cast<__nv_bfloat16*>(output.p), p.rows,
-                             stream);
-        };
-        const auto measure = [&](const std::string& name, const auto& launch) {
-            const ops::DeviceRouteForce force(key, name);
-            return timer.median_us(launch);
-        };
-        const auto all = [&](cudaStream_t stream) {
-            for (const auto& p : probes) { run(p, stream); }
-        };
-        const double base = measure("", all);
-        std::string best;
-        double fastest = base;
-        for (const auto& candidate : calibration_candidates(key, ops::current_device_tier())) {
-            const double us = measure(candidate, all);
-            if (options.detail) {
-                char line[160];
-                std::snprintf(line, sizeof(line), "%s w=%d %s %.2f us (compiled %.2f us)",
-                              key.c_str(), t, candidate.c_str(), us, base);
-                report(options, line);
-            }
-            if (!std::isfinite(base) || !(us < base * (1.0 - options.margin) && us < fastest)) {
-                continue;
-            }
-            double compiled = 0, trial = 0;
-            bool valid = true;
-            for (const auto& p : probes) {
-                const auto single = [&](cudaStream_t stream) { run(p, stream); };
-                const auto result = [&](const std::string& name) {
-                    const ops::DeviceRouteForce force(key, name);
-                    single(nullptr);
-                    std::vector<std::uint16_t> values(static_cast<std::size_t>(t) * p.rows);
-                    CUDA_CHECK(ninfer::copy_and_wait(values.data(), output.p,
-                                                     values.size() * sizeof(std::uint16_t),
-                                                     cudaMemcpyDeviceToHost));
-                    return values;
-                };
-                const auto reference = result("");
-                const auto actual    = result(candidate);
-                if (std::memcmp(reference.data(), actual.data(),
-                                reference.size() * sizeof(std::uint16_t)) != 0) {
-                    report(options, key + " " + candidate + " rejected on BF16 mismatch");
-                    valid = false;
-                    break;
+        products.push_back({
+            key, {1, 2, 3, 4, 5, 6, 7, 8},
+            [&, rows, k, first](int t, cudaStream_t stream) {
+                void* activation = activations[first + t - 1].p;
+                if (fused) {
+                    g::vector_swiglu(g::GgmlType::Q8_0, weight.weight.qdata, k / 32 * 34, rows, k,
+                                     activation, t, static_cast<__nv_bfloat16*>(output.p), rows,
+                                     stream);
+                } else {
+                    g::vector_product(g::GgmlType::Q8_0, weight.weight.qdata, k / 32 * 34, rows, k,
+                                      activation, t,
+                                      {.f32 = static_cast<float*>(output.p), .column_stride = rows},
+                                      stream);
                 }
-                const double a0 = measure("", single);
-                const double b0 = measure(candidate, single);
-                const double b1 = measure(candidate, single);
-                const double a1 = measure("", single);
-                if (!std::isfinite(a0 + a1 + b0 + b1) || b0 + b1 > (a0 + a1) * 1.03) {
-                    valid = false;
-                    break;
-                }
-                compiled += a0 + a1;
-                trial += b0 + b1;
-            }
-            if (valid && trial < compiled * (1.0 - options.margin / 2)) {
-                best    = candidate;
-                fastest = us;
-            }
-        }
-        char line[160];
-        std::snprintf(line, sizeof(line), "%s w=%d compiled %.2f us -> %s %.2f us", key.c_str(), t,
-                      base, best.empty() ? "compiled" : best.c_str(), fastest);
-        report(options, line);
-        if (!bands.empty() && bands.back().schedule == best) {
-            bands.back().last = t;
-        } else {
-            bands.push_back({t, best});
-        }
+            },
+            [&, rows](int t) { return std::pair{output.p, std::size_t(t) * rows}; },
+            {}, !fused, fused});
     }
+    std::vector<const Family*> together;
+    for (const auto& product : products) { together.push_back(&product); }
+    profile.routes[key] = sweep_together(together, timer, options);
 }
 
 void calibrate_gguf_vector(ops::DeviceRouteProfile& profile, Timer& timer,
@@ -1111,7 +964,7 @@ void calibrate_gguf_vector(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep_together({&family, &fused_family}, timer, options);
         if (!bands.empty()) {
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -1184,7 +1037,7 @@ void calibrate_gguf_matrix(ops::DeviceRouteProfile& profile, Timer& timer,
     auto bands = sweep(family, timer, options);
     if (!bands.empty()) {
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -1268,7 +1121,7 @@ void calibrate_gguf_moe_matrix(ops::DeviceRouteProfile& profile, Timer& timer,
     auto bands = sweep(family, timer, options);
     if (!bands.empty()) {
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -1307,7 +1160,7 @@ void calibrate_router(ops::DeviceRouteProfile& profile, Timer& timer,
             return bits;
         };
         const auto reference = result();
-        const ops::DeviceRouteForce force(key, "two_columns");
+        const ops::DeviceRouteForce force(key, ops::device_route_schedule(key, t).empty() ? "two_columns" : "");
         if (result() != reference) { throw std::runtime_error(key + ": router outputs differ"); }
     }
     auto bands = sweep(family, timer, options);
@@ -1427,10 +1280,10 @@ void calibrate_hyper_connection(ops::DeviceRouteProfile& profile, Timer& timer,
     };
     const auto warm = sweep(family(true), timer, options);
     const auto cold = sweep(family(false), timer, options);
-    auto bands      = common_bands(widths, warm, cold, "narrow");
+    auto bands      = common_bands(warm, cold);
     if (!bands.empty()) {
         profile.routes[key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -1539,7 +1392,7 @@ void calibrate_dense_rows(ops::DeviceRouteProfile& profile, Timer& timer,
     auto bands = sweep(family, timer, options);
     if (!bands.empty()) {
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -1641,7 +1494,7 @@ void calibrate_stq_rows(ops::DeviceRouteProfile& profile, Timer& timer,
     auto bands = sweep(family, timer, options);
     if (!bands.empty()) {
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -1770,7 +1623,7 @@ void calibrate_tcq_rows(ops::DeviceRouteProfile& profile, Timer& timer,
     auto bands = sweep(family, timer, options);
     if (!bands.empty()) {
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -1840,7 +1693,7 @@ void calibrate_gguf_moe_up(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep(family, timer, options);
         if (!bands.empty()) {
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -1996,7 +1849,7 @@ void calibrate_gguf_moe_products(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands    = sweep(family, timer, options);
         if (bands.empty()) { return; }
         profile.routes[key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     };
     // A call's pairs bound its active experts, as in a model that has at least as many: the routes
     // of the columns a pass serve such calls alone.
@@ -2231,7 +2084,7 @@ void calibrate_ternary(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep(family, timer, options);
         if (!bands.empty()) {
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -2401,8 +2254,7 @@ void calibrate_groupwise(ops::DeviceRouteProfile& profile, Timer& timer,
             auto bands = sweep(family, timer, options);
             if (!bands.empty()) {
                 profile.routes[family.key] = std::move(bands);
-                ops::install_device_route_profile(
-                    std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
         }
     }
@@ -2432,7 +2284,7 @@ void calibrate_q6_head_2048(ops::DeviceRouteProfile& profile, Timer& timer,
     auto bands = sweep(family, timer, options);
     if (!bands.empty()) {
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -2597,15 +2449,14 @@ void calibrate_nvfp4_fused(ops::DeviceRouteProfile& profile, Timer& timer,
             auto bands = sweep(family, timer, options);
             if (!bands.empty()) {
                 profile.routes[family.key] = std::move(bands);
-                ops::install_device_route_profile(
-                    std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
         }
     }
 }
 
 // The runtime-shape NVFP4 products (ops/linear/nvfp4/nvfp4_general_routes.h) with the FP32 output
-// their callers read. A candidate must give the compiled route's bits.
+// their callers read. A candidate must give the reference's bits.
 void calibrate_nvfp4_general(ops::DeviceRouteProfile& profile, Timer& timer,
                              const CalibrationOptions& options) {
     const auto wanted = [&](std::string_view key) { return key.starts_with(options.only); };
@@ -2663,6 +2514,7 @@ void calibrate_nvfp4_general(ops::DeviceRouteProfile& profile, Timer& timer,
             if (most > 256) { widths.push_back(most); }
             families.push_back({std::string(shape.prefill), widths, run, result, {}, true});
             families.back().candidates = {"packed"};
+            families.back().fallback_key = ops::detail::nvfp4_general_shape(shape.rows, shape.k, true).prefill;
         } else if (prefill) {
             families.push_back({std::string(shape.prefill), {256, 512, 1024, 2048, 4096}, run,
                                 result, {}, true});
@@ -2681,8 +2533,7 @@ void calibrate_nvfp4_general(ops::DeviceRouteProfile& profile, Timer& timer,
             auto bands = sweep(family, timer, family_options);
             if (bands.empty()) { continue; }
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(
-                std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -2727,12 +2578,12 @@ void calibrate_nvfp4_cublas_int8(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep(family, timer, options);
         if (bands.empty()) { continue; }
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
 // The packed INT4 products (ops/linear/q4/fractional.h) at the gate/up projection of Muse Glimmer.
-// A candidate must give the compiled route's bits.
+// A candidate must give the reference's bits.
 void calibrate_fractional_q4(ops::DeviceRouteProfile& profile, Timer& timer,
                              const CalibrationOptions& options) {
     const auto wanted = [&](std::string_view key) { return key.starts_with(options.only); };
@@ -2765,7 +2616,7 @@ void calibrate_fractional_q4(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep(family, timer, options);
         if (bands.empty()) { continue; }
         profile.routes[family.key] = std::move(bands);
-        ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+        install_trials(profile, options);
     }
 }
 
@@ -2898,8 +2749,7 @@ void calibrate_cublas_prefill(ops::DeviceRouteProfile& profile, Timer& timer,
             auto bands = sweep(family, timer, options);
             if (!bands.empty()) {
                 profile.routes[family.key] = std::move(bands);
-                ops::install_device_route_profile(
-                    std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
         }
     }
@@ -2940,8 +2790,7 @@ void calibrate_q8_ksplit(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep(family, timer, options);
         if (!bands.empty()) {
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(
-                std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -3013,8 +2862,7 @@ void calibrate_q8_fused(ops::DeviceRouteProfile& profile, Timer& timer,
         auto bands = sweep_together(together, timer, options);
         if (!bands.empty()) {
             profile.routes[std::string(key)] = std::move(bands);
-            ops::install_device_route_profile(
-                std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     };
     // The A3B's attention, whose key and value rows follow the query and the gate, and the
@@ -3144,8 +2992,7 @@ void calibrate_linear_attention(ops::DeviceRouteProfile& profile, Timer& timer,
             // Past the widest measured prompt both algorithms scale linearly in its chunks.
             bands.back().last          = std::numeric_limits<std::int32_t>::max();
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(
-                std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -3269,10 +3116,11 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
                                         prompt_out.p, std::size_t(head_dim) * q_heads * tokens};
                                 }, {}};
             family.candidates = {"on"};
+            family.fallback_key = prompt ? "attn_pv_f16/prompt" : "attn_pv_f16/decode";
             auto bands = sweep(family, timer, options);
             if (!bands.empty()) {
                 profile.routes[key] = std::move(bands);
-                ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
         }
         if (options.startup) { return; }
@@ -3295,8 +3143,7 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
             auto pack_bands = sweep(pack, timer, options);
             if (!pack_bands.empty()) {
                 profile.routes[pack.key] = std::move(pack_bands);
-                ops::install_device_route_profile(
-                    std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
             // The fast prompt kernel against the standard one (as the PV and packing choices above
             // left it): one wave-aligned chunk at 32K and one at 131K of context.
@@ -3314,8 +3161,7 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
             auto fast_bands = sweep(fast, timer, options);
             if (!fast_bands.empty()) {
                 profile.routes[fast.key] = std::move(fast_bands);
-                ops::install_device_route_profile(
-                    std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
         }
         // Key splits of the fast prompt kernel (int8/prompt_fast_plan.h) against unsplit launches,
@@ -3361,8 +3207,7 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
             auto split_bands = sweep(split, timer, options);
             if (!split_bands.empty()) {
                 profile.routes[split.key] = std::move(split_bands);
-                ops::install_device_route_profile(
-                    std::make_shared<const ops::DeviceRouteProfile>(profile));
+                install_trials(profile, options);
             }
         }
         // Parallel query tiles against the serial chunks for single-row verification: 16 and 32
@@ -3382,10 +3227,9 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
         {
             auto probe = std::make_shared<ops::DeviceRouteProfile>(profile);
             probe->routes["attn_parallel_tiles"] = {ops::DeviceRouteBand{1, "on"}};
-            ops::install_device_route_profile(probe);
+            install_trials(*probe, options);
             tiled_bytes = std::max(tiled_bytes, verify_capacity());
-            ops::install_device_route_profile(
-                std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
         WorkspaceArena tiled_workspace(tiled_bytes);
         const auto verify = [&](std::int32_t tokens, std::int32_t depth, cudaStream_t stream) {
@@ -3420,7 +3264,7 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
         auto tile_bands = sweep(tiles, timer, options);
         if (!tile_bands.empty()) {
             profile.routes[tiles.key] = std::move(tile_bands);
-            ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 
@@ -3461,7 +3305,7 @@ void calibrate_attention(ops::DeviceRouteProfile& profile, Timer& timer,
             // the widest measured envelope, so that envelope's tier serves those windows too.
             if (bands.back().last == max_window) { bands.back().last = kLongestEnvelope; }
             profile.routes[family.key] = std::move(bands);
-            ops::install_device_route_profile(std::make_shared<const ops::DeviceRouteProfile>(profile));
+            install_trials(profile, options);
         }
     }
 }
@@ -3626,10 +3470,8 @@ void calibrate_bf16_products(ops::DeviceRouteProfile& profile, Timer& timer,
                               const CalibrationOptions& options, const StartupWork& work) {
     if (ops::current_device_pre_turing()) { return; }
     ops::DeviceRouteScope trial;
-    if (!work.bf16_defaults.routes.empty()) {
-        ops::install_device_route_profile(
-            std::make_shared<const ops::DeviceRouteProfile>(work.bf16_defaults));
-    }
+    auto crossovers = work.bf16_crossovers;
+    install_trials(crossovers, options);
     for (const auto& [n, k] : work.bf16) {
         if (k % 8 || n % 8 || n < 128 || k < 128 || std::size_t(n) * k > (96ULL << 20)) {
             continue;
@@ -3685,24 +3527,33 @@ void calibrate_bf16_products(ops::DeviceRouteProfile& profile, Timer& timer,
                 f.candidates = ops::turing_shapes_here() ? std::vector<std::string>{"gemm", "gemv"}
                                                          : std::vector<std::string>{"gemv"};
                 auto bands = sweep(f, timer, options);
-                if (!bands.empty()) { profile.routes[small] = std::move(bands); }
+                if (!bands.empty()) {
+                    if (lt && maximum <= 64) {
+                        crossovers.routes.insert_or_assign(small, bands);
+                        install_trials(crossovers, options);
+                    }
+                    profile.routes[small] = std::move(bands);
+                }
             }
             if (lt && !options.expired()) {
+                // In the general product, GEMV bypasses both Lt and GemmEx.
+                // Compare exact plans only when inference can reach them.
+                if (maximum <= 64 && ops::device_route_schedule(small, maximum) == "gemv" &&
+                    (fp32 || ops::detail::select_bf16_a16_launch(n, k, maximum) ==
+                                 ops::detail::select_bf16_general_launch(maximum))) { continue; }
                 Family f{wide, {maximum}, run, result, {}, fp32, !fp32};
                 f.candidates = ops::detail::bf16_lt::projection_candidates(
                     maximum, n, k, fp32 ? CUDA_R_32F : CUDA_R_16BF);
-                const bool builtin = work.bf16_plans.contains(wide);
-                if (builtin) {
-                    // Forcing the exact key also bypasses the built-in split.
-                    f.candidates.insert(f.candidates.begin(), "gemm");
+                const auto plan = ops::detail::bf16_lt::projection_schedule(
+                    maximum, n, k, n, fp32 ? CUDA_R_32F : CUDA_R_16BF, false, arena != nullptr);
+                f.reference_schedule = [plan](int) { return plan; };
+                if (options.report_references) {
+                    options.report_references->routes[wide] = {{maximum, std::string(plan)}};
                 }
-                if (f.candidates.empty()) {
-                    profile.routes[wide] = {{maximum, ""}};
-                    continue;
-                }
+                // A forced empty exact entry disables both generic Lt and split-K.
+                if (f.candidates.empty()) { f.candidates.emplace_back(); }
                 auto bands = sweep(f, timer, options);
                 if (bands.empty()) { continue; }
-                if (builtin && bands.front().schedule.empty()) { bands.front().schedule = "builtin"; }
                 profile.routes[wide] = std::move(bands);
             }
         }
@@ -3717,6 +3568,7 @@ ops::DeviceRouteProfile calibrate_device_routes(const CalibrationOptions& option
     int device = 0;
     CUDA_CHECK(cudaGetDevice(&device));
     ops::DeviceRouteScope trial;
+    install_trials({}, options);
     cudaDeviceProp properties{};
     CUDA_CHECK(cudaGetDeviceProperties(&properties, device));
     profile.multiprocessors = properties.multiProcessorCount;
@@ -3731,7 +3583,12 @@ ops::DeviceRouteProfile calibrate_device_routes(const CalibrationOptions& option
     if (options.startup) {
         const auto& work = *options.startup;
         if (work.rank_shares()) {
-            calibrate_shares(profile, timer, options, work, properties.l2CacheSize);
+            measure_group(profile, options, "rank shares",
+                          [&](auto& pending, const CalibrationOptions& trial_options) {
+                ops::DeviceRouteScope rank_trial;
+                install_trials({}, trial_options);
+                calibrate_shares(pending, timer, trial_options, work, properties.l2CacheSize);
+            });
             profile.origin = "rank calibration";
             return profile;
         }
@@ -3755,131 +3612,167 @@ ops::DeviceRouteProfile calibrate_device_routes(const CalibrationOptions& option
         profile.origin = "startup calibration";
         return profile;
     }
-    if (ops::current_device_blackwell()) {
-        StartupWork shares;
-        shares.fp8_shares = {{4352, 5120}, {5120, 8704}};
-        shares.nvfp4_shares = shares.fp8_shares;
-        calibrate_shares(profile, timer, options, shares, properties.l2CacheSize);
-    }
-    if (options.only.empty() || options.only.starts_with("fp8_a8")) {
-        calibrate_fp8_tiles(profile, timer, options);
-    }
-    if (options.only.empty() || options.only.starts_with("bf16_")) {
-        StartupWork work;
-        work.bf16 = {{256, 5120}, {1664, 6656}, {3072, 3072}, {12288, 3072}, {3072, 12288},
-                     {3456, 1152}, {8608, 1152}, {6656, 4096}};
-        calibrate_bf16_products(profile, timer, options, work);
-    }
-    if (options.monitor) { options.monitor->check(device); }
-    if (projections && options.ternary && !gguf_only) {
-        calibrate_ternary(profile, timer, options);
-    }
-    if (options.groupwise) {
-        if (projections && !gguf_only) {
-            calibrate_groupwise(profile, timer, options);
-            calibrate_q6_head_2048(profile, timer, options);
-            calibrate_cublas_prefill(profile, timer, options);
-            calibrate_q8_ksplit(profile, timer, options);
-            calibrate_q8_fused(profile, timer, options);
-        }
-        if (!gguf_only) {
-            for (int hidden : {2048, 2560}) { calibrate_router(profile, timer, options, hidden); }
-        }
-        calibrate_gguf_projection(profile, timer, options, QType::GGUF_Q5_K, 12288, 2048);
-        for (const auto& shape : ops::gguf::kQ8Projections) {
-            calibrate_gguf_projection(profile, timer, options, QType::GGUF_Q8_0, shape.rows,
-                                      shape.k);
-        }
-        const bool pre_hopper =
-            properties.major < 9 && ops::current_device_tier() != ops::DeviceTier::Blackwell;
-        if (pre_hopper) {
-            calibrate_q8_vector(profile, timer, options);
-            calibrate_q8_vector_fused(profile, timer, options);
-        }
-        calibrate_gguf_vector(profile, timer, options, pre_hopper);
-        // The MoE vector products' loads, scalar or cooperative, before their columns a pass, one
-        // or as many as the call has tokens: each count of columns is then timed with its own
-        // loads, as a call runs it. Lanes share the loads of whole passes over 32 slices alone,
-        // which down rows of 640 values (Qwen3.8-Flash-Next's, beside 640 rows over 2560) do not
-        // have, so the loads take Hy4-Flash's 1536 rows over 1536.
-        for (const MoeFormat& format : kMoeFormats) {
-            if (format.qtype != QType::GGUF_Q4_K && format.qtype != QType::GGUF_Q6_K) { continue; }
-            calibrate_gguf_moe_products(profile, timer, options,
-                                        std::string("gguf_moe_vector/") + format.name, format,
-                                        {2560, 640, 640, 1536, 1536}, {1, 2, 4, 8});
-        }
-        if (options.monitor && options.only.empty()) { options.monitor->check(device); }
-        calibrate_gguf_moe_up(profile, timer, options);
-        // Inkling 2's widths (2304 hidden; 1280 per expert, whole K-quant blocks) leave a remainder
-        // of 32-value slices past whole warps (`spread`), 2048 and 1024 do not (`whole`). T3_2's
-        // blocks hold 512 values, so its rows with a remainder are those of 2560 and 512.
-        for (const MoeFormat& format : kMoeFormats) {
-            const std::string base = std::string("gguf_moe_columns/") + format.name;
-            if (format.qtype == QType::GGUF_T3_2) {
-                calibrate_gguf_moe_products(profile, timer, options, base + "/spread", format,
-                                            {2560, 512, 1024, 2048, 512}, {2, 4, 8});
-            } else if (format.qtype != QType::GGUF_Q2_K && format.qtype != QType::GGUF_IQ2_XS) {
-                calibrate_gguf_moe_products(profile, timer, options, base + "/spread", format,
-                                            {2304, 1280, 2560, 2304, 1280}, {2, 4, 8});
+    // The sweep installs provisional winners for later products. Each retry
+    // must start with the validated prefix, never with the rejected choices.
+    // Keep restored keys out of both the new measurements and their report.
+    auto accepted = profile;
+    const auto group = [&](std::string_view stage, auto run) {
+        measure_group(profile, options, stage, [&](auto& pending, const CalibrationOptions& settings) {
+            if (!settings.monitor) {
+                run(pending, settings);
+                return;
             }
-            calibrate_gguf_moe_products(profile, timer, options, base + "/whole", format,
-                                        {2048, 1024, 2048, 2048, 1024}, {2, 4, 8});
+            pending = accepted;
+            install_trials(accepted, settings);
+            run(pending, settings);
+            for (const auto& [key, bands] : accepted.routes) { pending.routes.erase(key); }
+        });
+        if (const auto it = options.resumed.find(stage); it != options.resumed.end()) {
+            accepted.routes.insert(it->second->routes.begin(), it->second->routes.end());
+        } else {
+            accepted.routes.insert(profile.routes.begin(), profile.routes.end());
         }
-        calibrate_grouped_q5(profile, timer, options);
-        if (!gguf_only) { calibrate_stq_rows(profile, timer, options); }
-        // Cards without INT8 tensor cores have the CUDA cores' product alone.
-        if (!gguf_only && projections) { calibrate_tcq_rows(profile, timer, options); }
-        if (projections && !ops::turing_shapes_here()) {
-            for (const AsyncMatrixFormat& format : kAsyncMatrixFormats) {
-                calibrate_gguf_matrix(profile, timer, options, format);
-                calibrate_gguf_moe_matrix(profile, timer, options, format);
+    };
+    group("projections", [&](auto& pending, const CalibrationOptions& trial_options) {
+        if (ops::current_device_blackwell()) {
+            StartupWork shares;
+            shares.fp8_shares = {{4352, 5120}, {5120, 8704}};
+            shares.nvfp4_shares = shares.fp8_shares;
+            calibrate_shares(pending, timer, trial_options, shares, properties.l2CacheSize);
+        }
+        if (trial_options.only.empty() || trial_options.only.starts_with("fp8_a8")) {
+            calibrate_fp8_tiles(pending, timer, trial_options);
+        }
+        if (trial_options.only.empty() || trial_options.only.starts_with("bf16_")) {
+            StartupWork work;
+            work.bf16 = {{256, 5120}, {1664, 6656}, {3072, 3072}, {12288, 3072}, {3072, 12288},
+                         {3456, 1152}, {8608, 1152}, {6656, 4096}};
+            calibrate_bf16_products(pending, timer, trial_options, work);
+        }
+    });
+    group("integer products", [&](auto& pending, const CalibrationOptions& trial_options) {
+        if (projections && trial_options.ternary && !gguf_only) {
+            calibrate_ternary(pending, timer, trial_options);
+        }
+        if (trial_options.groupwise) {
+            if (projections && !gguf_only) {
+                calibrate_groupwise(pending, timer, trial_options);
+                calibrate_q6_head_2048(pending, timer, trial_options);
+                calibrate_cublas_prefill(pending, timer, trial_options);
+                calibrate_q8_ksplit(pending, timer, trial_options);
+                calibrate_q8_fused(pending, timer, trial_options);
             }
             if (!gguf_only) {
-                calibrate_dense_rows(profile, timer, options, false);
-                calibrate_dense_rows(profile, timer, options, true);
-                // Cards before sm_90 have the narrow launches alone.
-                if (ninfer::pdl::arch_device()) {
-                    for (const bool q8 : {true, false}) {
-                        for (const std::int32_t hidden : {2048, 2560, 5120}) {
-                            calibrate_hyper_connection(profile, timer, options, q8, hidden);
+                for (int hidden : {2048, 2560}) { calibrate_router(pending, timer, trial_options, hidden); }
+            }
+            calibrate_gguf_projection(pending, timer, trial_options, QType::GGUF_Q5_K, 12288, 2048);
+            for (const auto& shape : ops::gguf::kQ8Projections) {
+                calibrate_gguf_projection(pending, timer, trial_options, QType::GGUF_Q8_0, shape.rows,
+                                          shape.k);
+            }
+            const bool pre_hopper =
+                properties.major < 9 && ops::current_device_tier() != ops::DeviceTier::Blackwell;
+            if (pre_hopper) {
+                calibrate_q8_vector(pending, timer, trial_options, false);
+                calibrate_q8_vector(pending, timer, trial_options, true);
+            }
+            calibrate_gguf_vector(pending, timer, trial_options, pre_hopper);
+            // The MoE vector products' loads, scalar or cooperative, before their columns a pass, one
+            // or as many as the call has tokens: each count of columns is then timed with its own
+            // loads, as a call runs it. Lanes share the loads of whole passes over 32 slices alone,
+            // which down rows of 640 values (Qwen3.8-Flash-Next's, beside 640 rows over 2560) do not
+            // have, so the loads take Hy4-Flash's 1536 rows over 1536.
+            for (const MoeFormat& format : kMoeFormats) {
+                if (format.qtype != QType::GGUF_Q4_K && format.qtype != QType::GGUF_Q6_K) { continue; }
+                calibrate_gguf_moe_products(pending, timer, trial_options,
+                                            std::string("gguf_moe_vector/") + format.name, format,
+                                            {2560, 640, 640, 1536, 1536}, {1, 2, 4, 8});
+            }
+        }
+    });
+    if (options.groupwise) {
+        group("MoE columns", [&](auto& pending, const CalibrationOptions& trial_options) {
+            calibrate_gguf_moe_up(pending, timer, trial_options);
+            // Inkling 2's widths (2304 hidden; 1280 per expert, whole K-quant blocks) leave a remainder
+            // of 32-value slices past whole warps (`spread`), 2048 and 1024 do not (`whole`). T3_2's
+            // blocks hold 512 values, so its rows with a remainder are those of 2560 and 512.
+            for (const MoeFormat& format : kMoeFormats) {
+                const std::string base = std::string("gguf_moe_columns/") + format.name;
+                if (format.qtype == QType::GGUF_T3_2) {
+                    calibrate_gguf_moe_products(pending, timer, trial_options, base + "/spread", format,
+                                                {2560, 512, 1024, 2048, 512}, {2, 4, 8});
+                } else if (format.qtype != QType::GGUF_Q2_K && format.qtype != QType::GGUF_IQ2_XS) {
+                    calibrate_gguf_moe_products(pending, timer, trial_options, base + "/spread", format,
+                                                {2304, 1280, 2560, 2304, 1280}, {2, 4, 8});
+                }
+                calibrate_gguf_moe_products(pending, timer, trial_options, base + "/whole", format,
+                                            {2048, 1024, 2048, 2048, 1024}, {2, 4, 8});
+            }
+            calibrate_grouped_q5(pending, timer, trial_options);
+            if (!gguf_only) { calibrate_stq_rows(pending, timer, trial_options); }
+            // Cards without INT8 tensor cores have the CUDA cores' product alone.
+            if (!gguf_only && projections) { calibrate_tcq_rows(pending, timer, trial_options); }
+        });
+        if (projections && !ops::turing_shapes_here()) {
+            group("matrices", [&](auto& pending, const CalibrationOptions& trial_options) {
+                for (const AsyncMatrixFormat& format : kAsyncMatrixFormats) {
+                    calibrate_gguf_matrix(pending, timer, trial_options, format);
+                    calibrate_gguf_moe_matrix(pending, timer, trial_options, format);
+                }
+            });
+            group("dense rows", [&](auto& pending, const CalibrationOptions& trial_options) {
+                if (!gguf_only) {
+                    calibrate_dense_rows(pending, timer, trial_options, false);
+                    calibrate_dense_rows(pending, timer, trial_options, true);
+                    // Cards before sm_90 have the narrow launches alone.
+                    if (ninfer::pdl::arch_device()) {
+                        for (const bool q8 : {true, false}) {
+                            for (const std::int32_t hidden : {2048, 2560, 5120}) {
+                                calibrate_hyper_connection(pending, timer, trial_options, q8, hidden);
+                            }
                         }
                     }
                 }
+            });
+        }
+    }
+    group("quantized projections", [&](auto& pending, const CalibrationOptions& trial_options) {
+        if (projections && trial_options.nvfp4 && !gguf_only) {
+            calibrate_nvfp4_fused(pending, timer, trial_options);
+            if (!ops::turing_shapes_here()) { calibrate_nvfp4_general(pending, timer, trial_options); }
+            if (ops::current_device_compute_capability() < 90) {
+                calibrate_nvfp4_cublas_int8(pending, timer, trial_options);
             }
         }
-    }
-    if (projections && options.nvfp4 && !gguf_only) {
-        calibrate_nvfp4_fused(profile, timer, options);
-        if (!ops::turing_shapes_here()) { calibrate_nvfp4_general(profile, timer, options); }
-        if (ops::current_device_compute_capability() < 90) {
-            calibrate_nvfp4_cublas_int8(profile, timer, options);
+    });
+    group("linear attention", [&](auto& pending, const CalibrationOptions& trial_options) {
+        if (projections && !gguf_only) { calibrate_fractional_q4(pending, timer, trial_options); }
+        if (trial_options.linear_attention && !gguf_only && !ops::current_device_pascal()) {
+            calibrate_linear_attention(pending, timer, trial_options);
         }
-    }
-    if (projections && !gguf_only) { calibrate_fractional_q4(profile, timer, options); }
-    if (options.linear_attention && !gguf_only && !ops::current_device_pascal()) {
-        calibrate_linear_attention(profile, timer, options);
-    }
+    });
     if (attention) {
-        calibrate_attention(profile, timer, options, KvCacheStorage::RotatedInt8KeyInt4ValueGroup64,
-                            "rk8v4");
-        calibrate_attention(profile, timer, options, KvCacheStorage::RotatedLloyd4KeyInt4Value,
-                            "rk4v4");
-        calibrate_attention(profile, timer, options, KvCacheStorage::RotatedInt4KeyInt4ValueE8,
-                            "rk4v4-e8");
-        calibrate_attention(profile, timer, options, KvCacheStorage::RotatedE8RootKeyInt4Value,
-                            "rk2v4-e8");
-        calibrate_attention(profile, timer, options, KvCacheStorage::Int8Group64, "int8");
+        const auto measure_attention = [&](KvCacheStorage storage, const char* coding) {
+            group(std::string("attention ") + coding, [&](auto& pending, const CalibrationOptions& trial_options) {
+                calibrate_attention(pending, timer, trial_options, storage, coding);
+            });
+        };
+        measure_attention(KvCacheStorage::RotatedInt8KeyInt4ValueGroup64, "rk8v4");
+        measure_attention(KvCacheStorage::RotatedLloyd4KeyInt4Value, "rk4v4");
+        measure_attention(KvCacheStorage::RotatedInt4KeyInt4ValueE8, "rk4v4-e8");
+        measure_attention(KvCacheStorage::RotatedE8RootKeyInt4Value, "rk2v4-e8");
+        measure_attention(KvCacheStorage::Int8Group64, "int8");
     }
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     std::size_t routed = 0;
     for (const auto& [key, bands] : profile.routes) {
         routed += std::any_of(bands.begin(), bands.end(),
-                              [](const ops::DeviceRouteBand& band) { return !band.schedule.empty(); });
+                              [](const ops::DeviceRouteBand& band) { return band.schedule != "builtin"; });
     }
     char line[160];
     std::snprintf(line, sizeof(line),
-                  "calibration: %zu keys measured, %zu routed off the compiled route in %.1f s",
+                  "calibration: %zu keys measured, %zu with confirmed overrides in %.1f s",
                   profile.routes.size(), routed, seconds);
     report(options, line);
     return profile;

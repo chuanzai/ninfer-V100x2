@@ -151,6 +151,7 @@ PrefillChunkResult prefill_multimodal_chunk(PrefillContext& state, const Prepare
     card.set_rewrite_checkpoint_hidden_output(state.rewrite_checkpoint_hidden);
     card.set_prefill_split_frontier(split_frontier ? static_cast<std::int64_t>(*split_frontier)
                                                    : -1);
+    card.set_gdn_taps(state.gdn_taps);
     card.set_last_layer_kv_only(state.last_layer_kv_only);
     card.set_prompt_pages(state.prompt_pages);
     if (state.piece_origin) { card.set_piece_origin(*state.piece_origin); }
@@ -771,17 +772,6 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
         sequence.rebuild_work       = request_plan.root_rebuild_work;
         sequence.rebuild_tail_begin = request_plan.root_rebuild_tail_begin;
 
-        if (staged.disk_restore_frontier != 0) {
-            bool restored = false;
-            try {
-                restored =
-                    restore_prefix_from_disk(sequence, staged, staged.disk_restore_frontier);
-            } catch (const std::exception&) {
-                // The tier is best effort: whatever failed, the prompt is recomputed.
-            }
-            if (!restored) { staged.hidden_replay_tokens = staged.disk_restore_frontier; }
-        }
-
         if (is_masked_draft_backend(speculative_backend)) {
             if (!dflash || !io.dflash_decode || (backend_kv_cache() && !sequence.kv->backend)) {
                 throw std::logic_error("DFlash prefill state is incomplete");
@@ -939,8 +929,8 @@ runtime::ExecutionTiming ProgramImpl::resolve_pending_raw(
     // The other rows fold nothing. A masked-draft backend's image also carries the drafter's
     // context, which this fold does not write: the image takes a copy of the row's context, and
     // the round's features of the tokens before the hold are appended to it below, while the
-    // round still has them. The image is the hybrid cache's checkpoint or, with the catalog, the
-    // lane's own (stop_hold_slot).
+    // round still has them. The tree supplies a checkpoint when it has spare snapshots.
+    // Otherwise the lane uses its own image (stop_hold_slot).
     std::array<ops::GdnReplayFoldRow, kMaximumConcurrency> hold_rows{};
     std::array<std::optional<HybridPendingTap>, kMaximumConcurrency> holds{};
     std::array<std::optional<std::int32_t>, kMaximumConcurrency> hold_slots{};
@@ -1280,17 +1270,10 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     }
     const runtime::BeginSummary summary{
         .prompt_tokens        = staged.prompt_tokens,
-        .reused_prompt_tokens = staged.disk_restore_frontier != 0 ? staged.disk_restore_frontier
-                                                                  : staged.base,
+        .reused_prompt_tokens = staged.base,
         .prefix_reuse_path    = staged.reuse};
     std::uint32_t processed_prompt_tokens = 0;
     std::uint32_t chunks                  = 0;
-    // After a failed disk restore the admitted prefix is recomputed without being reported.
-    const auto reported_tokens = [&staged, &processed_prompt_tokens] {
-        const std::uint32_t hidden = std::min(staged.hidden_replay_tokens, processed_prompt_tokens);
-        staged.hidden_replay_tokens -= hidden;
-        return processed_prompt_tokens - hidden;
-    };
     const auto started                    = Clock::now();
     try {
         if (staged.batched) {
@@ -1302,14 +1285,14 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             if (!batched.complete) {
                 return runtime::PrefillStepResult{
                     .summary                 = summary,
-                    .processed_prompt_tokens = reported_tokens(),
+                    .processed_prompt_tokens = processed_prompt_tokens,
                     .timing                  = timing.finish(),
                 };
             }
             host_tokens[0] = batched.token;
             if (request.logprobs) { round_logprobs[0] = batched.logprob; }
             if (request.branches == nullptr) {
-                return complete_prefill_step(sequence, request, summary, reported_tokens(), {}, false,
+                return complete_prefill_step(sequence, request, summary, processed_prompt_tokens, {}, false,
                                              timing);
             }
             // The step's round carries every branch's record; its token is the first branch's,
@@ -1317,7 +1300,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             branch_round    = std::move(staged.branch_records);
             const bool tail = staged.branch_tail;
             runtime::PrefillStepResult step =
-                complete_prefill_step(sequence, request, summary, reported_tokens(), {}, false, timing);
+                complete_prefill_step(sequence, request, summary, processed_prompt_tokens, {}, false, timing);
             if (!tail) { sequence.tail_hidden_valid = false; }
             step.round.branches = std::span<const runtime::RawTokenLogprob>(branch_round);
             return step;
@@ -1379,12 +1362,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             }
             return std::nullopt;
         };
-        // An exact tap inside a text chunk is taken in the pass (TextContext::set_gdn_tap) instead
-        // of splitting it, on one device and without a masked drafter, whose context in the
+        // An exact tap inside a chunk is taken in the pass (TextContext::set_gdn_taps) instead
+        // of splitting it, without tensor parallelism or a masked drafter, whose context in the
         // image would have to end at the tap too.
         const bool in_pass_taps =
             context_cache.hybrid.device_snapshot_slots != 0U &&
-            !staged.vision && !is_masked_draft_backend(speculative_backend) &&
+            !is_masked_draft_backend(speculative_backend) &&
             !(stage_runtime && stage_runtime->tensor_parallel);
         Tensor rewrite_capture_hidden;
         Tensor* rewrite_capture_hidden_ptr = nullptr;
@@ -1515,7 +1498,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 }
                 schedule_state.proceed = [&, copy_history](std::uint32_t completed,
                                                            std::uint32_t issued) {
-                    if (!proceed(completed - std::min(staged.hidden_replay_tokens, completed))) {
+                    if (!proceed(completed)) {
                         return false;
                     }
                     if (copy_history) {
@@ -1586,10 +1569,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                               staged.capture_groups[staged.next_capture].frontier)
                         : std::nullopt;
                 std::optional<std::uint32_t> split_frontier = capture_frontier;
-                // Rewrite execution frontiers split prefill for the Legacy catalog's rewrite
-                // checkpoints and execution provenance. The hybrid cache captures nothing there:
-                // it keys resume points by content and splits only at its own exact taps, so
-                // each split would be a whole extra pass over the model for nothing.
+                // The tree splits only at its own taps. Scoring retains execution boundaries.
                 const auto& rewrite_frontiers = staged.prompt.identity.rewrite_execution_frontiers;
                 const auto rewrite_split =
                     hybrid_lane != nullptr && hybrid_lane->active
@@ -1612,10 +1592,18 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 std::array<Tensor, execution::kMaximumGdnTaps> tap_hidden{};
                 std::size_t in_pass_count = 0;
                 if (hybrid_split) {
-                    const std::uint32_t chunk_end =
+                    std::uint32_t chunk_end =
                         std::min(staged.cursor + (last_chunk_taps ? remaining :
                                                    std::min(remaining, prefill_chunk)),
                                  split_frontier.value_or(std::numeric_limits<std::uint32_t>::max()));
+                    if (in_pass_taps && staged.vision) {
+                        // A second media item can shorten this pass. Reserving a
+                        // later tap would discard every earlier one in the chunk.
+                        chunk_end = staged.vision->chunk_end(
+                            staged.cursor, chunk_end,
+                            {.origin = schedule_state.piece_origin.value_or(staged.cursor),
+                             .width = pieces ? shared_pass_columns : 0U});
+                    }
                     std::optional<runtime::prefix_cache::PlannedTap> tap = hybrid_split;
                     while (in_pass_taps && tap && tap->position < chunk_end &&
                            in_pass_count < execution::kMaximumGdnTaps) {
@@ -1797,7 +1785,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                         staged.pending_capture_offer = next_capture_offer_id_;
                         return runtime::PrefillStepResult{
                             .summary                 = summary,
-                            .processed_prompt_tokens = reported_tokens(),
+                            .processed_prompt_tokens = processed_prompt_tokens,
                             .chunks                  = chunks,
                             .timing                  = timing.finish(),
                         };
@@ -1817,7 +1805,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                     std::chrono::duration<double>(Clock::now() - started).count();
                 return runtime::PrefillStepResult{
                     .summary                 = summary,
-                    .processed_prompt_tokens = reported_tokens(),
+                    .processed_prompt_tokens = processed_prompt_tokens,
                     .chunks                  = chunks,
                     .timing                  = timing.finish(),
                 };
@@ -1890,7 +1878,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             attach_readout(round_logprobs[0], schedule_state.readout_count);
         }
         runtime::PrefillStepResult step = complete_prefill_step(
-            sequence, request, summary, reported_tokens(),
+            sequence, request, summary, processed_prompt_tokens,
             std::span<const TokenId>(initial_drafts.data(), draft_count), drafts_pending, timing);
         step.chunks = chunks;
         return step;

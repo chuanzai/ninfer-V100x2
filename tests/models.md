@@ -266,8 +266,7 @@ array, string or integer root constrain the answer from its first token, and tha
 without them gathers none. `NINFER_LOGPROBS_ARTIFACT` names the artifact, and the test is skipped
 without it; `NINFER_LOGPROBS_NGRAM_TABLE` names a Qwen3.8-Flash-Next table artifact,
 `NINFER_LOGPROBS_SPECULATIVE=mtp`, `dflash2` or `dspine` verifies the tokens in speculative rounds
-(`NINFER_LOGPROBS_DRAFT_MODEL` names the DSpine drafter), and
-`NINFER_LOGPROBS_CONTEXT_CACHE=hybrid` admits every request through the hybrid prefix cache.
+(`NINFER_LOGPROBS_DRAFT_MODEL` names the DSpine drafter).
 `NINFER_LOGPROBS_DEVICES=0,1` selects a two-GPU layer pipeline:
 
 ```bash
@@ -288,7 +287,7 @@ the artifact, and the test is skipped without it; `NINFER_STOP_NGRAM_TABLE` name
 `NINFER_STOP_SPECULATIVE=mtp`, `dflash`, `dflash2`, `dspark`, `dspine` or `lookup` decodes the
 reply in speculative rounds (`NINFER_STOP_DRAFTS` tokens; `NINFER_STOP_DRAFT_MODEL` names the
 DSpine drafter), `NINFER_STOP_EXPERTS=host` or `disk` places the
-routed experts, `NINFER_STOP_CONTEXT_CACHE=hybrid` selects the hybrid prefix cache,
+routed experts,
 `NINFER_STOP_KV=int8` or `sk4v4` an int8 or sk4v4 KV cache, `NINFER_STOP_DEVICES=0,1` the devices (pipeline stages, or
 tensor parallelism with `NINFER_STOP_TENSOR_PARALLEL=1`),
 `NINFER_STOP_THINKING=1` leaves thinking as the template has it and `on` turns it on, `NINFER_STOP_CONTINUE=1` continues
@@ -300,7 +299,7 @@ and a few new ones, which repeats the reply under any template) and
 `NINFER_STOP_BYTES` sets the stop string's length (14 bytes; 48 spans several rounds of drafts):
 
 ```bash
-NINFER_STOP_ARTIFACT=$PWD/out/qwen3_8_27b.ninfer NINFER_STOP_CONTEXT_CACHE=hybrid \
+NINFER_STOP_ARTIFACT=$PWD/out/qwen3_8_27b.ninfer \
   NINFER_STOP_SPECULATIVE=mtp ctest --test-dir build -R ninfer_engine_stop_string_real_test \
   --output-on-failure
 ```
@@ -365,11 +364,21 @@ back; and eight requests at once all finish (the test prints how many tokens agr
 requests alone, with no criterion: the batches differ). `NINFER_KV_POOL_ARTIFACT` names the
 artifact, and the test is skipped without it; `NINFER_KV_POOL_CONTEXT` sets `--max-context` (8192),
 `NINFER_KV_POOL_TOKENS` each reply's limit (96), `NINFER_KV_POOL_KV` a `--kv-dtype` name,
-`NINFER_KV_POOL_EXPERTS` `host` or `disk`, and `NINFER_KV_POOL_NGRAM_TABLE` a table or `off`:
+`NINFER_KV_POOL_FILL` the sentences before each question (none; about 15 tokens each),
+`NINFER_KV_POOL_SPEC` `mtp`, `dflash2` or `dspark` with `NINFER_KV_POOL_DRAFTS` drafts a round (4),
+`NINFER_KV_POOL_BATCH_DRAFTS` the most of them in a round of several requests (0 for Muse Glimmer,
+which divides such rounds by measured times, so a group's replies differ between two runs),
+`NINFER_KV_POOL_EXPERTS` `host` or `disk`, and `NINFER_KV_POOL_NGRAM_TABLE` a table or `off`. The
+sealed formats need prompts and replies of several pages of 64 tokens. The Engines run compiled
+routes alone (`--device-profile off`), since routes measured at startup can differ between them:
 
 ```bash
 NINFER_KV_POOL_ARTIFACT=$PWD/out/muse-glimmer.ninfer ctest --test-dir build \
   -R ninfer_engine_kv_page_pool_real_test --output-on-failure
+NINFER_KV_POOL_ARTIFACT=$PWD/out/muse-glimmer.ninfer NINFER_KV_POOL_KV=sk4v4 \
+  NINFER_KV_POOL_FILL=60 NINFER_KV_POOL_TOKENS=400 NINFER_KV_POOL_SPEC=dflash2 \
+  NINFER_KV_POOL_BATCH_DRAFTS=0 \
+  ctest --test-dir build -R ninfer_engine_kv_page_pool_real_test --output-on-failure
 ```
 
 For Mistral 5 Nano with the experts on two GPUs, set
@@ -410,5 +419,5 @@ NINFER_BAD_WORDS_ARTIFACT=$PWD/out/gemma4_26b.ninfer NINFER_BAD_WORDS_SPECULATIV
 
 Without `NINFER_TEST_ARTIFACT`, CTest marks these real Engine tests as skipped. Run GPU integration
 tests serially. `NINFER_PREFIX_REAL_SCENARIO` selects a focused prefix scenario such as `vision`,
-`pressure-resume` or `concurrent`; the default is `all`. These integration checks
+`slot-persistence`, `cancelled-prefill-progress` or `concurrent`. The default is `all`. These integration checks
 use behavior and state accounting rather than another numerical path's generated tokens as a golden.

@@ -159,11 +159,6 @@ void ProgramImpl::create_hybrid_prefix_cache(const StartupObserver& observer) {
             ContextCacheOptions::kDefaultLongAnchors),
         .history_limit = context_cache.max_long_anchors_per_continuation,
     };
-    const std::uint64_t host_bytes = static_cast<std::uint64_t>(slabs) * host.slab_bytes;
-    std::optional<StartupPhaseScope> phase;
-    if (host_bytes != 0) {
-        phase.emplace(observer, StartupPhase::HostKvPin, StartupProgressUnit::Bytes, host_bytes);
-    }
     // Restores land in forward order: each layer's KV planes or recurrent state.
     const TextConfig& text = parameters.model.config().text;
     std::vector<HybridRestoreLayer> layers;
@@ -175,14 +170,13 @@ void ProgramImpl::create_hybrid_prefix_cache(const StartupObserver& observer) {
     }
     hybrid_ = std::make_unique<HybridPrefixCache>(
         device, config, taps, *text_kv_pages, backend_kv_pages.get(), *state_store, *state_images,
-        host, std::move(layers), phase ? &*phase : nullptr);
+        host, std::move(layers), observer);
     hybrid_sessions_.resize(config.private_limit.value_or(max_concurrency));
     hybrid_sources_.resize(hybrid_sessions_.size());
     for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
         hybrid_lane_slots_[lane] = lane;
     }
     if (disk_kv_write || branch_handoff_) { set_branch_handoff(std::move(branch_handoff_)); }
-    if (phase) { phase->complete(host_bytes, host_bytes); }
 }
 
 void ProgramImpl::set_branch_handoff(BranchHandoff observer) {
@@ -344,6 +338,7 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
     if (destination.value >= max_concurrency) {
         throw std::out_of_range("hybrid admission lane is out of range");
     }
+    reap_disk_read();
     hybrid_->poll();
     // A transfer can temporarily pin the only victim. Retry after completion.
     while (!hybrid_trim_owners() && hybrid_->await_snapshot_write()) {}
@@ -460,9 +455,14 @@ HybridAdmissionQuote ProgramImpl::hybrid_quote(const PreparedPromptData& prompt,
             return result;
         };
         pc::MatchResult match = usable_match();
-        if (disk_kv_restore && may_wait && !plan.branches &&
-            load_disk_branch(prompt, match.candidates.empty() ? 0U : match.candidates.front().frontier)) {
-            match = usable_match();
+        if (disk_kv_restore && may_wait && !plan.branches) {
+            const auto resident = match.candidates.empty() ? 0U : match.candidates.front().frontier;
+            const auto result = load_disk_branch(prompt, plan, resident, match.path.size());
+            if (result == DiskLookup::Pending) {
+                out.readiness = runtime::Readiness::WaitingForIO;
+                return out;
+            }
+            if (result == DiskLookup::Imported) { match = usable_match(); }
         }
         // Match and count pages again after a restore settles. A host-only path
         // can then be resident, and the restore may have released its pins.
@@ -559,6 +559,7 @@ std::optional<std::uint32_t> ProgramImpl::hybrid_prefetch(const PreparedPromptDa
     }
     if (has_context_transaction() || hybrid_->restore_open()) { return std::nullopt; }
     if (hybrid_restores_paused()) { return 0U; }
+    reap_disk_read();
     hybrid_->poll();
     if (hybrid_->prefetch_landing()) { return std::nullopt; }
     const auto n = static_cast<std::uint32_t>(prompt.token_ids.size());
@@ -897,6 +898,7 @@ bool ProgramImpl::hybrid_stage(HybridMaterializationTransaction& transaction,
     if (n != quote.summary.prompt_tokens) {
         throw std::logic_error("hybrid admission prompt changed after its quote");
     }
+    reap_disk_read();
     hybrid_->poll();
     pc::PrefixCacheIndex& index = hybrid_->index();
     const std::uint32_t reuse   = quote.reuse_frontier;
@@ -1163,8 +1165,7 @@ StartResult ProgramImpl::hybrid_activate(HybridMaterializationTransaction& trans
         sequence.ledger.assign(prompt.token_ids.begin(), prompt.token_ids.end());
         sequence.prefix_identity.assign(prompt);
         sequence.prefix_digests.assign(prompt);
-        // The generated-output rebuild ledger continues from the root recipe exactly as Legacy
-        // materialization installs it; it does not depend on the reuse source.
+        // The root recipe determines rebuild work for every reuse source.
         sequence.rebuild_work       = quote.root_rebuild_work;
         sequence.rebuild_tail_begin = quote.root_rebuild_tail_begin;
         bind_sequence_kv(sequence);
@@ -1354,11 +1355,18 @@ StartResult ProgramImpl::hybrid_activate(HybridMaterializationTransaction& trans
         if (publish && request.publish_continuation && !disposable && !quote.prompt_logprobs) {
             session_key = prompt.context_cache.live_session();
         }
-        // Save a retry only when its new columns stay in the private tail.
+        // For media, keep the prompt's final state when the generation opener
+        // is on the same private page. Otherwise a retry replays the opener in
+        // a separate pass and can change the state used by the following turn.
         const bool save_retry =
-            publish && cached && pc::private_retry_tail(reuse, n) && !disposable &&
-            !quote.branches && !quote.prompt_logprobs && quote.drafting &&
-            taps.size() < hybrid_->taps().max_new_taps;
+            publish && reuse < n && !disposable && !quote.branches && !quote.prompt_logprobs &&
+            quote.drafting && taps.size() < hybrid_->taps().max_new_taps &&
+            ((cached && pc::private_retry_tail(reuse, n)) ||
+             (prompt.has_media() &&
+              std::ranges::any_of(prompt.tap_hints.hints, [n](const pc::TapHint& hint) {
+                  return hint.kind == pc::TapHintKind::GenerationOpener &&
+                         pc::private_retry_tail(hint.position, n);
+              })));
         if (reuse == n && transaction.restore_ticket) {
             // Sampling skips the layer loop that normally waits on these copies.
             hybrid_->order_after_restore(transaction.restore_ticket, compute_streams);
@@ -1479,6 +1487,11 @@ StartResult ProgramImpl::hybrid_activate(HybridMaterializationTransaction& trans
         lane_state.session_prompt_tokens = n;
         lane_state.publication_order = quote.publication_order;
         lane_state.save_retry = save_retry;
+        // A state with its tail for each tap and the endpoint.
+        lane_state.snapshot_slabs =
+            (static_cast<std::uint32_t>(taps.size()) + (save_retry ? 2U : 1U)) *
+            (index.config().image_slabs + 1U);
+        lane_state.prompt_blocks = n / kBlock;
         lane_state.taps.swap(taps);
         lane_state.exclusions.swap(exclusions);
         lane_state.prompt_extras.swap(transaction.extras);
@@ -1521,6 +1534,7 @@ StartResult ProgramImpl::hybrid_activate(HybridMaterializationTransaction& trans
             }
         }
         hybrid_trim_owners();
+        hybrid_prepare_host();
         invalidate_lane(lane);
         advance_resource_revision();
         return StartResult{
@@ -1539,10 +1553,21 @@ StartResult ProgramImpl::hybrid_activate(HybridMaterializationTransaction& trans
 
 // ---- publication -------------------------------------------------------------------------------
 
+void ProgramImpl::hybrid_prepare_host() {
+    std::uint64_t slabs = 0;
+    for (const HybridLaneState& lane : hybrid_lanes_) {
+        if (!lane.active || !lane.publish) { continue; }
+        const auto blocks = std::max<std::uint64_t>(lane.prompt_blocks, lane.path.size());
+        slabs += blocks - lane.resume_frontier / kBlock + lane.snapshot_slabs;
+    }
+    hybrid_->prepare_host_slabs(slabs);
+}
+
 void ProgramImpl::hybrid_publish_blocks(SequenceState& sequence) {
     if (!hybrid_ || sequence.lane >= max_concurrency) { return; }
     HybridLaneState& lane = hybrid_lanes_[sequence.lane];
     if (!lane.active || !lane.publish || !sequence.kv) { return; }
+    reap_disk_read();
     hybrid_->poll();
     std::uint32_t frontier = sequence.text_kv_valid;
     // Every enabled pool must hold the whole block. The DFlash2 draft ring is StateImage content,
@@ -1572,6 +1597,7 @@ void ProgramImpl::hybrid_publish_blocks(SequenceState& sequence) {
         }
         lane.path_hash = hash;
     }
+    if (full > lane.prompt_blocks) { hybrid_prepare_host(); }
     if (!lane.pending.empty()) { hybrid_publish_pending(sequence, false); }
 }
 
@@ -2323,6 +2349,7 @@ SlotState ProgramImpl::hybrid_slot_state(std::uint32_t lane) const {
 std::uint32_t ProgramImpl::hybrid_reclaim_device_kv(std::uint32_t main_pages,
                                                     std::uint32_t backend_pages) {
     if (!hybrid_) { return 0; }
+    reap_disk_read();
     hybrid_->poll();
     const DeviceKVPagePool& text_pool = text_kv_pages->physical_pool();
     const DeviceKVPagePool* backend_pool =
@@ -2375,6 +2402,8 @@ HybridPrefixCacheStats ProgramImpl::hybrid_stats() const noexcept {
     out.host_image_writes               = counters.host_image_writes;
     out.host_block_writes               = counters.host_block_writes;
     out.host_copies_refused             = counters.host_copies_refused;
+    out.host_pin_waits                  = counters.host_pin_waits;
+    out.host_pinned_bytes               = hybrid_->pinned_bytes();
     out.host_image_restores             = counters.host_image_restores;
     out.host_block_restores             = counters.host_block_restores;
     out.host_tail_restores              = counters.host_tail_restores;

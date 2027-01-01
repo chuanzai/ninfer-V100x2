@@ -139,15 +139,29 @@ struct Snapshot {
   reclaim an unpinned idle image. For a tap, the cache can release a device image that has
   a complete host copy. Without a staging image, a tap can copy the state to host memory
   only at a committed frontier. The lane waits for the transfer before it writes again.
-- **HostSlabPool**: one pinned allocation of `host_cache_bytes`, divided into slabs. A slab holds
+- **HostSlabPool**: pinned memory of at most `host_cache_bytes`, divided into slabs. A slab holds
   one block bundle: the Main page packed with its Host page layout, then the backend page at the
   next 4 KiB boundary; `slab_bytes` is that record rounded up to 4 KiB. A snapshot image uses
   `image_slabs = ceil(image_bytes / slab_bytes)` slabs, not necessarily contiguous (the image's
   packed byte `o` lives in slab `o / slab_bytes`), and a snapshot with a tail one slab more. The
   free list is an index stack, O(1). There is no fragmentation and no geometry check: capacity is
   `free_slabs`. A nonzero budget smaller than one snapshot plus one block is rejected at startup.
-  The pool is pinned in chunks of at most 4 GiB of whole slabs (one very large pinned allocation can
-  fail or stall under WDDM); a slab never crosses chunks. A strided copy run joins consecutive
+  The pool is pinned in chunks of whole slabs; a slab never crosses chunks. On native Linux a chunk
+  is 64 MiB. Startup pins 512 MiB, and a thread (`HostPageFeeder`) pins the chunks after it, from
+  `cuMemCreate` where the driver gives the CPU such memory: it holds no launch up, where
+  `cudaHostRegister` held them for 8 to 28 ms a chunk (`HostPages::allocate_pinned`). Changes of the
+  devices' memory maps do wait for it (71 ms beside 64 MiB allocations), so each chunk comes in 8 MiB
+  pieces that let them pass first (2 ms at most). The
+  pool asks for them ahead of the copies: at admission for the blocks, taps and endpoint that the
+  active lanes can write, and at each `poll()` for 512 MiB beyond the slabs in use. Allocation takes
+  the lowest free slab, so the slabs in use and the next ones lie in the pinned part. A copy that
+  finds it short waits for the thread (`host_pin_waits`). When the host refuses a chunk, or it would
+  leave the host less than 1 GiB of available memory, the index
+  gives up the slabs without memory, separate image and KV capacities keep their shares of the
+  rest, and it evicts within that. An import or a load of a saved tree has memory for all its
+  entries before it takes the first; a disk read waits for its slabs while the lanes go on. Under
+  WDDM, and with drivers that make no such memory (535), startup pins the whole
+  budget, in chunks of at most 4 GiB (one very large pinned allocation can fail or stall there). A strided copy run joins consecutive
   pages only while their slab records share a chunk and advance by one pitch no larger than the
   device's maximum copy pitch. Any two records form a candidate run, so records in different
   chunks, or gigabytes apart in one, must be split explicitly. A 52 GB Host tier otherwise produced
@@ -500,17 +514,23 @@ tap to the last complete block. Explicit boundaries stay in place.
 Tap placement is a function of the prompt, so it is deterministic. Endpoint snapshots are exact
 (§7.7).
 
-Exact taps that the pass cannot take are the only prefill splits in Hybrid mode. The chat template's rewrite execution
-frontiers (after each assistant header, after `<think>`, after the reasoning close) split Legacy
-prefill for its rewrite checkpoints and execution provenance. Hybrid captures nothing there, so a
-Hybrid lane ignores them. Each split is a whole extra pass over the model. A short chat turn used
-to prefill as four passes (reuse point, opener, `<think>`, reasoning close). Now it takes one, with
-its exact taps inside the pass, or two with a tap the pass cannot take.
+An exact tap can split prefill if the pass cannot take it. The chat template's rewrite
+frontiers do not require extra passes.
 
 ### 7.2 In-pass exact taps
 
-A text prefill chunk on one device takes up to four exact taps strictly inside it without ending
-the pass at them (`TextContext::set_gdn_taps`):
+A prefill chunk can save up to four exact checkpoints inside the pass
+(`TextContext::set_gdn_taps`). Text, image and video requests use the same path.
+Before reserving a slot, the scheduler applies the media encoder's limit of one
+item per pass. If a second item would enter the chunk, the chunk ends before
+that item, at a whole piece boundary where possible. Checkpoints inside an
+excluded media span remain ineligible.
+
+When the generation opener and the end of a media prompt share a private
+page, the cache can also save the final state and hidden vector. This uses
+one more checkpoint within the tap limit. A retry can sample directly from
+that state. It avoids running the opener again in a separate pass. The
+earlier checkpoint still serves a turn with a different opener.
 
 - Before the chunk, each tap reserves a staging snapshot slot (as a chunk-boundary tap does, §7.4);
   a tap without a free slot, inside an exclusion or at most at the lane's last capture ends the
@@ -521,14 +541,12 @@ the pass at them (`TextContext::set_gdn_taps`):
   the pass split at the tap would, so the tapped convolution history and recurrent state equal
   that pass's. The attention layers, the MLPs and the KV writes run over the whole chunk.
 - The final norm's column `p − 1` is copied into the slot's continuation hidden.
-- After the chunk the taps are published as pending taps (§7.4); a chunk that did not take them
-  (its length or a vision span did not hold them all) releases the slots, and the tap splits the
-  next chunk.
+- After the chunk, the program publishes the pending taps (§7.4). It releases
+  unused reservations if the executor stops early.
 
-Vision chunks, tensor parallelism (whose GDN heads are divided over the ranks) and a masked
-drafter (DFlash, DFlash2: its context ring in the image would have to end at the tap too) split
-the chunk at the tap. MTP needs nothing: tap snapshots carry no MTP state, and a resume runs the
-MTP bridge from the resumed frontier.
+Tensor parallelism divides GDN heads across ranks. A masked drafter needs its
+context ring to end at the checkpoint. Both paths still split the chunk at an
+exact tap. MTP uses the bridge from the resumed frontier.
 
 ### 7.4 Tap publication
 
@@ -622,13 +640,6 @@ nothing the state has read).
   At Finish it copies the held state to the retiring lane and keeps the existing KV page
   up to the matching position. It does not shorten a shared page or publish the hidden
   text after that position. The reserve is limited to eight images, even with more lanes.
-- The checkpoint catalog keeps the same state in a Device StateImage of the lane's own, outside
-  the catalog's slots (`models::stop_hold_slots`, one for each concurrent request;
-  `ContextCacheOptions::stop_hold_images`, dropped at startup when the KV capacity does not fit
-  beside them). The terminal commit copies it back over the lane's image and cuts the ledger, the
-  prefix identity and the KV extents to its frontier, so Finish catalogs an ordinary endpoint
-  there. A checkpoint of the sequence past that frontier, or an image the sequence shares, keeps
-  the turn as it ended.
 
 `Disabled` requests (Serve warmup, `--no-prefix-reuse`) never insert nodes or snapshots.
 Their pages are freed at terminal.

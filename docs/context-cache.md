@@ -6,22 +6,45 @@ Select a cache tier and control prefix reuse.
 
 ## Choose the cache
 
-The Qwen3.5 server normally uses the [hybrid cache](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-prefix-cache-spec.html).
+Qwen3.5 and its variants use the [hybrid cache](https://iamwavecut.github.io/ninfer-all/docs/maintainer/hybrid-prefix-cache-spec.html).
 It can reuse matching prompt blocks and recurrent snapshots. Use `--host-cache-mib` to set the host budget.
 A value of zero keeps that cache on the GPU.
 
-Select `--use-original-prefix-caching` for the [checkpoint catalog](https://iamwavecut.github.io/ninfer-all/docs/maintainer/resource-scheduling-and-context-cache.html).
 The host limits (`--host-state-slots`, `--host-kv-mib`) and history limits
 (`--max-private-continuations`, `--max-shared-prefixes`) keep the selected cache.
 The hybrid cache is the default for pipeline stages and tensor parallelism too. It shares the
 immutable part of a direct graft and keeps the last partial page private. Use `--prefix-cache-file`
 to save the host tier at shutdown. Use `--slot-save-path DIR` to save a single branch.
-Each cache reads its own file format. Select the catalog to open earlier catalog files,
-including those saved with a zero host budget.
+Use [release 2026-12-31.6](https://github.com/iamwavecut/ninfer-all/releases/tag/2026-12-31.6)
+with the original model and GPU layout to open old checkpoint catalog files. Choose a new
+slot filename for the tree. The server refuses to restore or replace an old slot file.
+Send the full prompt again to populate the tree.
 With several devices, `--kv-capacity auto` can use more VRAM than a single context window.
 Set `--kv-capacity` to a token count to limit the pool.
 For other model families, see [whole-sequence reuse](#context-cache-of-the-other-families).
 Check [cache flags](https://iamwavecut.github.io/ninfer-all/docs/server-options.html#prefix-caching) before combining policies.
+
+### Host memory
+
+The budget is a ceiling. On native Linux every cache pins a reserve at startup and more memory in
+the background as its entries fill what it holds, so a light load leaves the rest of the budget to
+other processes. The cache evicts only at the budget. It stops growing where more would leave the
+host less than 1 GiB of available memory, and works within what it holds until the next start.
+`ninfer:context_occupancy{pool="host_pinned_bytes"}` shows the memory a cache holds.
+
+The growing part is host memory that the NVIDIA driver allocates, because the driver can add it
+without holding up the GPU's work. The kernel does not count it in a container's memory use.
+Drivers 550, 580, 595, 610 and 620 have it, driver 535 does not. Without it the caches pin the whole
+budget at startup. On Windows and WSL2 the Qwen3.5 family does so too
+([Windows](https://iamwavecut.github.io/ninfer-all/docs/build-windows.html#build)).
+
+On an RTX 4090 with an EPYC 7742 and the default 8 GiB budget, Qwen3.8-27B was ready in 4.8 s
+instead of 8.6 to 8.9 s and used 6.5 GiB of host memory instead of 9.1 GiB after six conversations.
+Qwen4-35B-A3B with experts in host memory used 35.8 GiB instead of 43.3 GiB while idle, and 38.0 GiB
+after a chat with images. Times over the five loads measured, with the cache growing beside
+requests, stayed within 1% of the build before. With `--disk-kv-restore`, the first turn of each
+conversation after a restart took 15 to 25 ms more, about 405 ms, while the cache grew for it
+(2026-12-31).
 
 ## Disk tier
 
@@ -33,40 +56,47 @@ when the host budget is zero. The checkpoint must fit in the selected tier. Miss
 direct graft requests use in-memory reuse. Keep the same artifact path, modification
 time, adapters, resolved rotation scaling, tensor layout and build when restarting. The hybrid files have a separate namespace.
 
-Use `--use-original-prefix-caching` to read disk files from the checkpoint catalog.
-Use the same model, adapters, build and GPU layout that wrote the files. If the tensor split
-changes or you do not know the original layout, use a fresh directory. The old disk keys
-omit the per-device recurrent layout. Two splits can use the same number of bytes and
-place different channels at the same offset.
+The tree uses a separate directory within `DIR`. Old disk records omit the per-device layout.
+The server leaves them in place and repeats prefill on a miss.
 
-When disk writes are enabled, the catalog tries to save each private continuation before
-release and each resident continuation at shutdown. The write covers the KV prefix chain
-and endpoint state, plus the tail page and state of the rewrite point and the three earliest
-long anchors. A time limit can stop the write before all pages reach disk.
 The prefix digest at the last token of each page and the execution profile identify
 that page across restarts. Identical prefixes share pages. Each artifact and its
 [DSpine](https://iamwavecut.github.io/ninfer-all/docs/maintainer/dspine.html) drafter have
 a separate directory. KV format, stride and YaRN settings select the files in it.
 
 `--disk-kv-gib` (default 64) is the total budget
-of the running model and profile, split 65/25/10 across Main KV, Backend KV and StateImages (85/15
-without a backend); the least recently used page goes first. The files of other models and profiles
+for this model and profile. The tree allocates space for one state per 1,024 tokens
+(the minimum gain for an extra endpoint). It uses the padded sizes of the state and
+the main and optional backend pages. Each main page has a matching backend slot
+when required. The remaining bytes buy more complete page pairs. Each file evicts
+its least recently used entry first. This layout uses a separate directory.
+The files of other models and profiles
 under `DIR` neither count toward it nor are deleted: remove those you no longer need. The files are sparse until written, and a torn page fails its CRC and reads as
 a miss. Gemma 4, Flint, Mistral 5 Nano, Muse Glimmer, DeepSeek-V4.1, Hy4-Flash, Inkling 2 and
 Qwen3.8-Flash-Next keep a disk tier of their own ([below](#context-cache-of-the-other-families)).
 
-With `--disk-kv-restore`, a request also looks for the longest frontier `E` on disk whose StateImage
-and KV chain match its own prompt. The plan prices it as a restore of that prefix from host memory
-and compares it with the prefixes still in memory, so a short one there does not hide a much longer
-one on disk. A request admitted on `E` has `[0, E)` copied into its sequence before prefill starts
-at `E`; under MTP the StateImage's hidden state
-extends the draft KV to `E`. A restore is abandoned after 8 seconds, and any miss or failure falls
-back to recomputing the prompt, so a result never depends on the disk contents. Restores read with
-eight threads and run on the engine thread, so other lanes pause during one; media prompts are never
-restored. Without the flag the tier only writes, and with `--no-disk-kv-write` it only restores: its
-files stay as they are. Writes of an evicted owner during admission proceed a batch at a time between
-decode rounds; an owner released elsewhere is written within 20 seconds, and shutdown writes for at
-most 60.
+Enable `--disk-kv-restore` to search the disk tier on a miss. An incomplete chain or a
+failed read requires prefill. With `--no-disk-kv-write`, the server leaves disk entries
+unchanged. The state partition can fill before the KV partition. In that case a
+checkpoint can lose its state even if all its KV pages remain. Shutdown also
+writes resident checkpoints and can replace earlier disk entries.
+
+The tree tries the longest matching checkpoint first. It subtracts the CPU import
+and GPU transfer times from the prefill time saved over the best resident prefix.
+It measures the host copy and checksum rates on the staging buffers at startup.
+The device profile supplies the transfer rate. A worker reads up to eight pages
+at a time and uses the observed rate to check the remaining cost. It tries a shorter
+checkpoint if the longer one is incomplete, exceeds the available capacity or costs
+too much. The time already spent counts against the remaining benefit.
+
+The request keeps its place at the head of the queue. Active requests can continue
+while the worker reads. The worker borrows free pages from the host pool and reads
+the missing KV directly into them. Other requests cannot use these pages until
+the engine accepts the result. The disk arena holds one state and one partial page.
+When the cache cannot import to host memory, the disk arena can stage up to one
+state's worth of KV for the device. That path needs a separate temporary state.
+If the time runs out, prefill can start while the last read finishes. The engine skips spills
+while the worker owns the staging area. Clear and shutdown join the worker.
 
 On Windows, a build configured with `-DNINFER_DIRECTSTORAGE=ON` fetches the DirectStorage 1.3
 runtime and offers `--disk-kv-directstorage`: a restore then reads its pages into host memory
@@ -265,6 +295,23 @@ Prefix reuse is on by default. A chat, an agent that reviews it, and a request t
 earlier message can continue the same history. They need no branch ID or extra switch. The
 rendered tokens, media and execution settings must match through the point of reuse.
 
+### Branching support by architecture
+
+All text generation cores can remember a split after the checkpoint leaves memory.
+The table shows what a branch can share. A matching prefix still needs a complete
+restart state for every participating device.
+
+| Model core | Common prefix | Private data on each branch |
+| --- | --- | --- |
+| Qwen3.5 dense and MoE, including Qwen3.6 and Qwen3.8 variants | Complete 64-token blocks in the tree, including pinned direct graft roots | The partial tail, changed blocks and recurrent or draft state for all visits |
+| Flash-Next, Qwen4 dense and MoE, Edge0 | Immutable host pages and complete restored KV pages with their pooled keys | Incomplete index blocks, writable draft pages and recurrent state |
+| Gemma 4, Flint, DeepSeek-V4.1-Flash, Hy4-Flash, Inkling 2, Neutrino-2, Mistral 5 Nano and Flash, Muse Glimmer | Immutable host pages from the same history when the image layout permits sharing | Changed pages and each model's mutable state, including windows and loop visits where applicable |
+
+A loop requires a state for each visit. It does not by itself disable branching.
+The Dexter action engine reuses unchanged input between steps. It has no text sessions.
+
+### Checkpoint selection
+
 - **A second continuation.** Before a new suffix changes a live state, the image cache tries to
   save that state in the existing host budget. If the state is already in the store, the new
   branch takes its immutable pages by reference. Disposable requests leave no private endpoint.
@@ -288,15 +335,13 @@ block, even if they end inside it, the shared endpoint stays eligible for reuse.
 That match can guide a new checkpoint. For an edit in the last 64 tokens the planner prefers
 a complete block if it still saves enough work. A retry that matches up to the last token
 keeps its exact position. Only a complete saved state permits a restore.
-The optional checkpoint catalog saves message boundaries, observed splits and
-[endpoint anchors](https://iamwavecut.github.io/ninfer-all/docs/server-options.html#--no-endpoint-anchors).
 
 A restore increases the weight of the state that served it. The weight halves every half window
 of cache activity. The hybrid index counts one unit per new KV block. It counts a checkpoint
 by its size in slabs when KV and states share a host budget. With separate state slots or
 no host cache, each checkpoint counts as one unit. When a lane takes back its only copy of
 an anonymous checkpoint, the nearest retained anonymous prefix can inherit its demand.
-The catalog counts requests in its demand window. The image store counts image demand relative to the host budget.
+The image store counts image demand relative to the host budget.
 Idle time alone does not age an entry. When a different workload uses the cache, older hits
 lose weight. Active requests keep their pages. A checkpoint that no longer fits can be skipped.
 

@@ -146,7 +146,7 @@ conditional = {
 }
 descriptions = {key: title for title, keys in conditional.items() for key in keys.split()}
 fixed = {
-    "on": "draft-probes prefill-a8 structured-output-instruction use-alt-prefix-caching endpoint-anchors",
+    "on": "draft-probes prefill-a8 structured-output-instruction endpoint-anchors",
     "off": "nvfp4-w4a8-int int4-w4a8 gdn-state-fp16 disk-kv-restore disk-kv-directstorage "
            "decision-max-cot-share",
 }
@@ -192,7 +192,8 @@ for key, option in options.items():
             if token in technical:
                 choices[token] = [technical[token]] * 8
             else:
-                choices[token] = translations(token, values["choices"][token])
+                row = values["choices"].get(f"{key}:{token}") or values["choices"][token]
+                choices[token] = translations(token, row)
 
     label = descriptions.get(key)
     if label:

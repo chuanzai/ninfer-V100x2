@@ -86,8 +86,8 @@ environment variable `NINFER_MAT_DEBUG` set, admission also writes its raw input
 `[candgen]` line for each catalogued checkpoint it did or did not turn into a candidate, and
 `[mat-debug]` lines for each identity cost, fast selection, assessed target and denied search step,
 the last with the gain and economic bound behind the denial.
-`cached_prefix_tokens` and `restored_host_bytes` describe a hybrid prefix-cache admission and are `0`
-with the checkpoint catalog. `cached_prefix_tokens` is the longest prompt prefix held as cached KV
+`cached_prefix_tokens` and `restored_host_bytes` describe a hybrid prefix-cache admission.
+`cached_prefix_tokens` is the longest prompt prefix held as cached KV
 blocks, whether or not it was reusable: reuse also needs a state snapshot inside it, so a gap to
 `prefix_cache_hit_tokens` is prefix lost to snapshot placement. `restored_host_bytes` is what the
 admission copied back from the Host tier; those copies overlap the request's first prefill pass, so
@@ -142,9 +142,9 @@ with the card full); the startup log warns when the second exceeds the first.
 `ngram_archive_bytes` and `ngram_session_bytes` (`--ngram-archive-mib`, `0` keeps drafting
 request-local, and `--ngram-session-mib`), and `ngram_native_sessions`. Its `context_cache` object
 records the resolved capacities and the `rolling_retention`, `release_diverged_checkpoints`,
-`thorough_admission_search`, `recency_eviction`, `value_aware_demote`, `kv_lease_growth`,
+`recency_eviction`, `value_aware_demote`, `kv_lease_growth`,
 `endpoint_anchors` and `long_anchor_min_spacing_tokens` settings, the
-cache `mode` (`legacy` for the checkpoint catalog, `hybrid` for the prefix tree
+cache `mode` (`hybrid` for the prefix tree
 or `images` for the whole-image executors), the
 `host_cache_budget_bytes`, and with the hybrid prefix cache a `hybrid` object with the resolved
 snapshot slots, taps per request, tap ladder and minimum gap and whether the Host tier persists.
@@ -222,6 +222,8 @@ block or holds a snapshot. `device_blocks` (Device-resident 64-token KV blocks),
 `host_capacity_bytes` and `host_used_bytes` are end-of-interval gauges; the rest are interval
 deltas. The host byte gauges include both state images and KV. In the occupancy
 fields, `host_kv_bytes` counts only blocks and tails. `host_state_slots` counts images.
+`host_pinned_bytes`, in every family, is the memory the cache holds pinned: what its entries occupy
+and what is free for more.
 `snapshot_hits` counts admissions that resumed from a snapshot and `reused_tokens` the
 prompt tokens they reused. `blocks_inserted` counts new tree blocks, `blocks_reattached` blocks whose
 existing tree entry took a request's Device pages, and `blocks_duplicate` committed blocks the tree
@@ -230,7 +232,8 @@ planned prefill snapshots published and dropped, and `endpoints_created` end-of-
 `host_image_writes`, `host_block_writes`, `host_image_restores`, `host_block_restores`,
 `host_write_bytes` and `host_restore_bytes` count Host-tier write-through and restores, and
 `host_copies_refused` the writes and restores left undone because the driver had no memory for the
-copy (Windows and WSL2 with a full GPU).
+copy (Windows and WSL2 with a full GPU). `host_pin_waits` counts the times a copy waited for the
+Host tier to grow.
 `evicted_blocks` counts Device block evictions, `host_snapshot_evictions` snapshots evicted from the
 Host tier, `host_dead_reclaims` Host slabs reclaimed from KV that no snapshot can reach, and
 `unbacked_node_losses` Device evictions of blocks with no Host copy, which remove them and the

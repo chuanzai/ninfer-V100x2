@@ -1,6 +1,8 @@
 #include "runtime/engine/device_profile.h"
 
 #include "runtime/engine/device_profiles_builtin.h"
+#include "calibration/device_calibration.h"
+#include "calibration/route_bands.h"
 
 #include <cuda_runtime_api.h>
 #include <nlohmann/json.hpp>
@@ -175,6 +177,26 @@ Json device_json(const DeviceProfileEntry& entry) {
     return device;
 }
 
+void replace_profile_file(const std::filesystem::path& path, const std::string& serialized) {
+    std::error_code error;
+    std::filesystem::path temporary = path;
+    temporary += ".tmp." + std::to_string(process_id()) + "." +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) { throw std::runtime_error("failed to write device profiles: " + temporary.string()); }
+        output.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+        output.close();
+        if (!output) { throw std::runtime_error("failed to write device profiles: " + temporary.string()); }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw std::filesystem::filesystem_error("replace device profile", path, error);
+    }
+}
+
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) { throw std::runtime_error("failed to open device profiles: " + path.string()); }
@@ -330,25 +352,7 @@ ops::DeviceRouteProfile layer_device_route_profiles(const ops::DeviceRouteProfil
     layered.multiprocessors         = upper.multiprocessors;
     layered.memory_bus_bits         = upper.memory_bus_bits;
     layered.origin                  = upper.origin + " over " + lower.origin;
-    for (const auto& [key, bands] : upper.routes) {
-        const auto found = layered.routes.find(key);
-        if (found == layered.routes.end() || bands.empty()) {
-            layered.routes.insert_or_assign(key, bands);
-            continue;
-        }
-        // Past the upper layer's last band, the lower layer's bands answer; the first one kept is
-        // clipped to start after that band, as bands start after their predecessor.
-        std::vector<ops::DeviceRouteBand> merged = bands;
-        for (const ops::DeviceRouteBand& band : found->second) {
-            if (band.last <= merged.back().last) { continue; }
-            if (band.schedule == merged.back().schedule) {
-                merged.back().last = band.last;
-            } else {
-                merged.push_back(band);
-            }
-        }
-        found->second = std::move(merged);
-    }
+    calibration::apply_decisions(layered, upper, &lower);
     return layered;
 }
 
@@ -383,7 +387,8 @@ diagnostic_device_route_profile(std::string_view hardware_class, int multiproces
 std::optional<ops::DeviceRouteProfile>
 local_device_route_profile(std::string_view hardware_class, int multiprocessors, int memory_bus_bits,
                            const std::filesystem::path& path, const calibration::RouteEnvironment& env,
-                           const std::function<void(const std::string&)>& log) {
+                           const std::function<void(const std::string&)>& log, bool* cold_miss) {
+    if (cold_miss) { *cold_miss = false; }
     std::error_code error;
     if (path.empty() || env.uuid.empty() || !std::filesystem::exists(path, error)) {
         return std::nullopt;
@@ -401,25 +406,47 @@ local_device_route_profile(std::string_view hardware_class, int multiprocessors,
         profile.routes.clear();
         // One incompatible family must not hide another family's still usable measurements.
         // Ties go to the last writer. Count a stale key only when no variant can supply it.
-        std::map<std::string, std::optional<double>> best;
+        struct Match {
+            double distance;
+            const calibration::Bands* bands;
+        };
+        std::map<std::string, std::vector<Match>> matches;
+        std::vector<std::string_view> low;
         for (const auto& entry : entries) {
             if (entry.profile.hardware_class != hardware_class ||
                 entry.profile.multiprocessors != part->profile.multiprocessors ||
                 entry.profile.memory_bus_bits != part->profile.memory_bus_bits) { continue; }
             const auto& stamps = entry.calibration->stamps;
             for (const auto& [key, bands] : entry.profile.routes) {
-                auto& score = best[key];
+                auto& choices = matches[key];
                 const auto it = stamps.find(key);
                 if (it == stamps.end()) { continue; }
-                const auto distance = env.distance(key, it->second);
-                if (distance && (!score || *distance <= *score)) {
-                    score = distance;
-                    profile.routes.insert_or_assign(key, bands);
-                }
+                bool below = false;
+                const auto distance = env.distance(key, it->second, &below);
+                if (cold_miss && below) { low.push_back(key); }
+                if (distance) { choices.push_back({*distance, &bands}); }
             }
         }
-        const auto removed = best.size() - profile.routes.size();
-        if (removed && log) {
+        for (auto& [key, choices] : matches) {
+            if (choices.empty()) { continue; }
+            // One key can have separately stamped widths. Apply the closest
+            // measurement last, without concealing compatible disjoint widths.
+            std::stable_sort(choices.begin(), choices.end(), [](const Match& a, const Match& b) {
+                return a.distance > b.distance;
+            });
+            auto& current = profile.routes[key];
+            current = *choices.front().bands;
+            for (std::size_t i = 1; i < choices.size(); ++i) {
+                current = calibration::resolve_bands(*choices[i].bands, current, &current);
+            }
+        }
+        const auto removed = matches.size() - profile.routes.size();
+        // An older, faster variant must not trigger a retry when a different
+        // record already supplies the same key.
+        if (cold_miss && removed) {
+            *cold_miss = std::ranges::any_of(low, [&](auto key) { return !profile.routes.contains(key); });
+        }
+        if (removed && log && !(cold_miss && *cold_miss)) {
             log("Recalibrate stale device routes: " + std::to_string(removed) + " keys skipped");
         }
         if (!profile.routes.empty()) { return profile; }
@@ -427,6 +454,91 @@ local_device_route_profile(std::string_view hardware_class, int multiprocessors,
         if (log) { log(std::string("device profile file skipped: ") + failure.what()); }
     }
     return std::nullopt;
+}
+
+void CalibrationCheckpoint::prepare(const std::filesystem::path& path,
+                                    const calibration::RouteEnvironment& env,
+                                    const std::string& catalog, const std::string& hardware,
+                                    int sms, int bus, calibration::CalibrationOptions& options,
+                                    bool fresh) {
+    if (path.empty() || env.uuid.empty() || !options.monitor || options.startup) { return; }
+    const Json identity = {3, env.uuid, env.driver, env.runtime, env.rates.image, env.lt,
+                           hardware, sms, bus, catalog, ninfer_build_id(), options.only,
+                           options.repeat, options.warmup, options.margin, options.ternary,
+                           options.groupwise, options.nvfp4, options.attention, options.linear_attention};
+    // A filename collision can cost progress, but cannot make a different run compatible.
+    std::uint64_t id = 14695981039346656037ULL;
+    for (unsigned char c : identity.dump()) { id = (id ^ c) * 1099511628211ULL; }
+    file_ = path;
+    file_ += ".partial-" + std::to_string(id);
+    std::error_code error;
+    auto data = Json{{"identity", identity}, {"groups", Json::object()}};
+    if (!fresh && std::filesystem::exists(file_, error)) {
+        try {
+            const Json old = Json::parse(read_file(file_));
+            if (old.at("identity") == identity) {
+                for (const auto& [name, row] : old.at("groups").items()) {
+                    auto group = parse_device(row.at("entry"), file_.string());
+                    const auto& c = group.calibration;
+                    if (!c || c->uuid != env.uuid || c->route_catalog != catalog ||
+                        group.profile.hardware_class != hardware || group.profile.routes.empty()) { continue; }
+                    DeviceRates previous;
+                    std::size_t i = 0;
+                    for (auto field : calibration::probe_fields) {
+                        previous.*field = row.at("rates").at(i++).get<double>();
+                    }
+                    if (calibration::rate_distance(previous, env.rates) > 0.15) { continue; }
+                    if (std::ranges::all_of(group.profile.routes, [&](const auto& route) {
+                            const auto stamp = c->stamps.find(route.first);
+                            return stamp != c->stamps.end() && env.accepts(route.first, stamp->second);
+                        })) {
+                        groups_.emplace(name, std::move(group));
+                        data["groups"][name] = row;
+                    }
+                }
+            }
+        } catch (const std::exception& e) {
+            groups_.clear();
+            data["groups"].clear();
+            if (options.log) { options.log(std::string("Ignoring incomplete calibration. ") + e.what()); }
+        }
+    }
+    for (const auto& [name, group] : groups_) {
+        options.resumed.emplace(name, &group.profile);
+        if (options.log) { options.log("Resuming calibration. Keeping " + name + "."); }
+    }
+    Json rates = Json::array();
+    for (auto field : calibration::probe_fields) { rates.push_back(env.rates.*field); }
+    options.checkpoint = [this, &env, catalog, hardware, sms, bus, data = std::move(data), rates,
+                          log = options.log](std::string_view stage, ops::DeviceRouteProfile pending) mutable {
+        try {
+            pending.hardware_class = hardware;
+            pending.multiprocessors = sms;
+            pending.memory_bus_bits = bus;
+            const auto group = calibrated_device_profile_entry(std::move(pending), catalog, env);
+            data["groups"][std::string(stage)] = Json{{"rates", rates}, {"entry", device_json(group)}};
+            if (!file_.parent_path().empty()) { std::filesystem::create_directories(file_.parent_path()); }
+            replace_profile_file(file_, data.dump());
+        } catch (const std::exception& e) {
+            if (log) { log(std::string("Cannot save calibration progress. ") + e.what()); }
+        }
+    };
+}
+
+DeviceProfileEntry CalibrationCheckpoint::combine(DeviceProfileEntry entry) const {
+    for (const auto& [name, group] : groups_) {
+        for (const auto& [key, bands] : group.profile.routes) {
+            if (entry.profile.routes.try_emplace(key, bands).second) {
+                entry.calibration->stamps[key] = group.calibration->stamps.at(key);
+            }
+        }
+    }
+    return entry;
+}
+
+void CalibrationCheckpoint::finish() const {
+    std::error_code ignored;
+    if (!file_.empty()) { std::filesystem::remove(file_, ignored); }
 }
 
 DeviceProfileEntry upsert_device_route_profile_atomic(const std::filesystem::path& path,
@@ -467,6 +579,15 @@ DeviceProfileEntry upsert_device_route_profile_atomic(const std::filesystem::pat
             if (stamp == c->stamps.end()) { return false; }
             const auto distance = env.distance(item.first, stamp->second);
             if (!distance) { return false; }
+            // Never stamp an untested tail with the new probe. Keep that
+            // part in its own record when the two measurements differ.
+            const auto update = profile.routes.find(item.first);
+            if (update != profile.routes.end() && update->second.back().last < item.second.back().last) {
+                const auto& next = entry.calibration->stamps.at(item.first);
+                if (next.revision != stamp->second.revision || next.rates != stamp->second.rates) {
+                    return false;
+                }
+            }
             score = std::max(score, *distance);
             return true;
         });
@@ -479,31 +600,52 @@ DeviceProfileEntry upsert_device_route_profile_atomic(const std::filesystem::pat
         }
     }
     DeviceProfileEntry stored = entry;
-    if (existing != entries.end()) {
+    const bool best_match = existing != entries.end();
+    if (best_match) {
         for (const auto& [key, bands] : existing->profile.routes) {
             if (stored.profile.routes.try_emplace(key, bands).second) {
                 stored.calibration->stamps[key] = existing->calibration->stamps.at(key);
+            } else {
+                // A short startup sweep cannot decide the untested tail.
+                calibration::append_tail(stored.profile.routes.at(key), bands);
             }
         }
         entries.erase(existing);
     }
-    entries.push_back(stored);
+    // A previous record can still supply an individual key even if a different
+    // family no longer matches. Retire only the remeasured, compatible prefix.
+    bool retired = false;
+    for (auto& old : entries) {
+        auto& c = old.calibration;
+        if (!c || c->uuid != env.uuid || c->cuda_driver != env.driver ||
+            c->cuda_runtime != env.runtime || old.profile.hardware_class != profile.hardware_class ||
+            old.profile.multiprocessors != profile.multiprocessors ||
+            old.profile.memory_bus_bits != profile.memory_bus_bits) { continue; }
+        for (const auto& [key, bands] : profile.routes) {
+            auto it = old.profile.routes.find(key);
+            if (it == old.profile.routes.end() || !c->stamps.contains(key) ||
+                !env.accepts(key, c->stamps.at(key))) { continue; }
+            retired = true;
+            calibration::Bands tail{{bands.back().last, "builtin"}};
+            calibration::append_tail(tail, it->second);
+            if (tail.size() == 1) {
+                old.profile.routes.erase(it);
+                c->stamps.erase(key);
+            } else {
+                it->second = std::move(tail);
+            }
+        }
+    }
+    for (auto& [key, bands] : stored.profile.routes) {
+        if (!bands.empty() && bands.back().schedule == "builtin") { bands.pop_back(); }
+        if (bands.empty()) { stored.calibration->stamps.erase(key); }
+    }
+    std::erase_if(stored.profile.routes, [](const auto& item) { return item.second.empty(); });
+    if (stored.profile.routes.empty() && !retired && !best_match) { return stored; }
+    std::erase_if(entries, [](const auto& e) { return e.calibration && e.profile.routes.empty(); });
+    if (!stored.profile.routes.empty()) { entries.push_back(stored); }
     const std::string serialized = serialize_device_route_profiles(entries);
-    std::filesystem::path temporary = path;
-    temporary += ".tmp." + std::to_string(process_id()) + "." +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    {
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output) { throw std::runtime_error("failed to write device profiles: " + temporary.string()); }
-        output.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-        if (!output) { throw std::runtime_error("failed to write device profiles: " + temporary.string()); }
-    }
-    std::filesystem::rename(temporary, path, error);
-    if (error) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        throw std::filesystem::filesystem_error("replace device profile", path, error);
-    }
+    replace_profile_file(path, serialized);
     return stored;
 }
 

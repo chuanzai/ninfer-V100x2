@@ -1,6 +1,8 @@
 #include "calibration/device_calibration.h"
 #include "calibration/route_catalog.h"
+#include "calibration/route_timing.h"
 #include "ninfer/ops/gated_delta_net.h"
+#include "ops/common/bf16_lt.h"
 #include "ops/common/device_route.h"
 #include "ops/common/device_route_scope.h"
 #include "ops/softmax_attention/dense/causal_cache/pv_route.h"
@@ -316,9 +318,9 @@ void test_route_coverage() {
 }
 
 // Calibration judges the products that one key steers by their summed time.
-void test_replaces_compiled() {
+void test_beats_reference() {
     const auto replaces = [](std::vector<double> compiled, std::vector<double> candidate) {
-        return ninfer::calibration::replaces_compiled(compiled, candidate, 0.03);
+        return ninfer::calibration::beats_reference(compiled, candidate, 0.03);
     };
     expect(replaces({100, 120}, {86, 122}), "a product may take slightly longer where the sum wins");
     expect(!replaces({100, 120}, {70, 125}), "no product may take over 3 % longer");
@@ -326,6 +328,60 @@ void test_replaces_compiled() {
     expect(!replaces({100, 120}, {80, std::numeric_limits<double>::infinity()}),
            "a schedule that one product cannot run is not taken");
     expect(replaces({100}, {96}) && !replaces({100}, {98}), "one product answers to the margin alone");
+}
+
+void test_route_timing() {
+    using namespace ninfer::calibration::timing;
+    float samples[] = {7, 6, 6, 6, 8, 7, 6, 7, 6, 100, 1};
+    expect(std::abs(block_time(samples, false) - (6.0 + 3.0 / 7)) < 1e-8,
+           "central samples resolve adjacent timing bins and exclude both tails");
+    expect(block_time(samples, true) == 6, "startup keeps its median");
+    float short_block[] = {3, 900, 2};
+    expect(block_time(short_block, false) == 3, "a short block ignores a single outlier");
+
+    const Times base{100};
+    std::vector<Trial> trials{{"near", {97.1}, {96}, {96}}, {"fast", {96}, {95}, {99}},
+                              {"far", {99}, {90}, {90}}};
+    auto startup = trials;
+    shortlist(startup, base, 0.03, true);
+    expect(startup.size() == 1 && startup.front().name == "fast",
+           "startup only confirms the fastest qualifying schedule");
+    shortlist(trials, base, 0.03, false);
+    expect(trials.size() == 2 && refine(trials, base, 0.03),
+           "a near miss and a near tie both receive fresh measurements");
+    if (trials.size() != 2) { return; }
+    const auto near = confirm(base, base, trials[0], 0.03);
+    const auto fast = confirm(base, base, trials[1], 0.03);
+    expect(near.accepted && near.gain_bp == 400 && near.spread_bp == 0 &&
+               fast.split && !fast.accepted && fast.spread_bp == 400 &&
+               winner(trials) == &trials[0],
+           "the screen leader can lose and a confirmed runner-up can replace it");
+
+    std::vector<Trial> ties{{"first", {85}, {83}, {87}}, {"second", {84.4}, {83.9}, {84.9}},
+                            {"third", {84}, {84}, {84}}};
+    shortlist(ties, base, 0.03, false);
+    for (auto& trial : ties) { confirm(base, base, trial, 0.03); }
+    expect(ties.size() == 3 && winner(ties) == &ties[1],
+           "resolve near ties in catalog order relative to the fastest confirmed schedule");
+    if (ties.size() != 3) { return; }
+    ties[1].first = {84.2};
+    confirm(base, base, ties[1], 0.03);
+    expect(winner(ties) == &ties[2],
+           "a small repeatable advantage beats catalog order when both passes separate the times");
+    std::vector<Trial> clear{{"solo", {80}, {80}, {80}}};
+    expect(!refine(clear, base, 0.03), "an unambiguous lead needs no extra samples");
+    Trial unstable{"swing", {90}, {86}, {100}};
+    expect(!confirm(base, base, unstable, 0.03).accepted && !winner({unstable}),
+           "an average gain cannot hide a tied reverse pass");
+    Trial shared{"joint", {60, 100}, {60, 101}, {60, 106}};
+    expect(!confirm({100, 100}, {100, 100}, shared, 0.03).accepted,
+           "a joint win cannot hide a slowdown over three percent in one product");
+    const double inf = std::numeric_limits<double>::infinity();
+    expect(!confirm(base, {inf}, clear.front(), 0.03).accepted && !winner(clear),
+           "a failed reference pass is not evidence of a speedup");
+    clear.front().second = {inf};
+    expect(!confirm(base, base, clear.front(), 0.03).accepted && !winner(clear),
+           "a failed second launch invalidates the candidate");
 }
 
 // The cards that ship a measured profile, by the name and compute capability the driver reports, so
@@ -403,6 +459,7 @@ void test_builtin_parts() {
         {"Quadro RTX 6000", 7, 5, 72},
         {"Quadro RTX 8000", 7, 5, 72},
         {"Tesla T4", 7, 5, 40},
+        {"NVIDIA GeForce GTX 1070", 6, 1, 15, 256},
         {"NVIDIA GeForce GTX 1080", 6, 1, 20, 256},
         {"NVIDIA GeForce GTX 1080 Ti", 6, 1, 28},
         {"Tesla P40", 6, 1, 30},
@@ -636,6 +693,27 @@ void test_environment_variants() {
     expect(read(unlocked, other) == "second" && read(unlocked, key) == "unlocked" &&
                read(capped, other) == "missing" && read(base, key) == "stock",
            "only independent compatible keys can cross groups");
+    bool retry = true;
+    const auto cold_miss = [&](const auto& env) {
+        (void)local_device_route_profile("test-gpu-sm86", 82, 384, path, env, {}, &retry);
+        return retry;
+    };
+    auto cold = base;
+    cold.rates.mixed *= 0.70;
+    auto different = cold;
+    different.power_limit = 100;
+    expect(!cold_miss(base) && cold_miss(cold) && !cold_miss(different),
+           "request a second burst only for uncovered keys that missed on lower rates");
+    auto legacy = base.stamp(key);
+    legacy.revision.replace(legacy.revision.rfind("/sweep3"), 7, "/sweep2");
+    auto close = base;
+    ++close.power_limit;
+    expect(base.accepts(key, legacy) && close.accepts(key, legacy) && close.accepts(key, base.stamp(key)),
+           "the previous sweep survives matching power settings and ordinary rounding");
+    expect(!capped.accepts(key, legacy) && !unknown.accepts(key, legacy) && !unlocked.accepts(key, legacy),
+           "the previous sweep still needs a compatible limit and measured rates");
+    legacy.revision += "/different";
+    expect(!base.accepts(key, legacy), "an unrelated revision difference is not a power change");
     auto between = base;
     between.power_limit = 222;
     expect(read(between, key) == "capped", "closer of two admissible limits wins");
@@ -677,6 +755,80 @@ void test_share_routes() {
         expect(!env.accepts(key, stamp), "a memory throughput change invalidates a share tile");
         env = environment();
     }
+}
+
+void test_projection_reference() {
+    using namespace ninfer::ops;
+    DeviceRouteScope scope;
+    const std::string key = "bf16_projection/bf16/256x5120/256";
+    auto profile = std::make_shared<DeviceRouteProfile>();
+    profile->routes[key] = {{2048, "lt"}};
+    install_device_route_profile(profile);
+    const auto current = [] {
+        return detail::bf16_lt::projection_schedule(2048, 256, 5120, 256, CUDA_R_16BF, false, false);
+    };
+    expect(current() == "lt", "an unmeasured exact width inherits the generic Lt choice");
+    {
+        DeviceRouteForce fallback(key + "/m2048", "");
+        expect(current().empty(), "an explicit kernel fallback bypasses the generic Lt choice");
+    }
+    {
+        DeviceRouteForce wrong_library(key + "/m2048", "lt/0/1/2/3/4/5");
+        expect(current().empty(), "a plan for a different library does not name the active route");
+    }
+}
+
+void test_confirmed_overrides() {
+    using namespace ninfer::runtime;
+    const auto path = temporary_profile_path("overrides");
+    const auto env = environment();
+    auto entry = sample_entry();
+    const std::string key = "attn_i8_small/h24/rk8v4/w2";
+    entry.profile.routes[key] = {{8, "builtin"}};
+    entry.profile.routes["attn_pv_f16/decode"] = {{1, "builtin"}};
+    auto stored = upsert_device_route_profile_atomic(path, entry, env);
+    expect(stored.profile.routes.empty() && !std::filesystem::exists(path),
+           "a sweep with no wins creates no local profile");
+
+    entry.profile.routes[key] = {{2, "builtin"}, {4, ""}, {6, "builtin"}, {7, "fast"}, {8, "builtin"}};
+    stored = upsert_device_route_profile_atomic(path, entry, env);
+    auto local = local_device_route_profile("test-gpu-sm86", 82, 384, path, env);
+    expect(local && local->routes.size() == 1 && stored.calibration->stamps.size() == 1 &&
+               same_bands(local->routes.at(key), {{2, "builtin"}, {4, ""}, {6, "builtin"}, {7, "fast"}}),
+           "only overrides survive, including a confirmed return to the kernel fallback");
+    if (!local) { return; }
+    auto defaults = sample_profile();
+    defaults.routes[key] = {{1, "a"}, {5, "b"}, {8, "c"}};
+    const auto applied = layer_device_route_profiles(*local, defaults);
+    expect(same_bands(applied.routes.at(key), {{1, "a"}, {2, "b"}, {4, ""}, {5, "b"},
+                                               {6, "c"}, {7, "fast"}, {8, "c"}}),
+           "inherit every boundary of the current built-in inside and after the overrides");
+    entry.profile.routes[key] = {{4, "builtin"}};
+    stored = upsert_device_route_profile_atomic(path, entry, env);
+    expect(same_bands(stored.profile.routes.at(key), {{6, "builtin"}, {7, "fast"}}),
+           "a tie retires the previous local win but leaves unmeasured widths alone");
+    entry.profile.routes[key] = {{8, "builtin"}};
+    stored = upsert_device_route_profile_atomic(path, entry, env);
+    expect(stored.profile.routes.empty() &&
+           !local_device_route_profile("test-gpu-sm86", 82, 384, path, env),
+           "a later tie retires the last override on disk");
+
+    // A series of short measurements must not move an old tail's power limit.
+    entry.profile.routes[key] = {{64, "wide"}};
+    upsert_device_route_profile_atomic(path, entry, env);
+    auto changed = env;
+    changed.power_limit = 270;
+    entry.profile.routes[key] = {{24, "short"}};
+    entry.calibration->stamps[key] = changed.stamp(key);
+    upsert_device_route_profile_atomic(path, entry, changed);
+    local = local_device_route_profile("test-gpu-sm86", 82, 384, path, changed);
+    expect(local && same_bands(local->routes.at(key), {{24, "short"}, {64, "wide"}}),
+           "separately stamped widths both apply while their measurements are compatible");
+    changed.power_limit = 290;
+    local = local_device_route_profile("test-gpu-sm86", 82, 384, path, changed);
+    expect(local && same_bands(local->routes.at(key), {{24, "short"}}),
+           "the 250 W tail expires even though the 270 W prefix is still valid");
+    std::filesystem::remove(path);
 }
 
 void test_local_dependencies() {
@@ -1064,7 +1216,8 @@ int main() {
     test_compiled_table_parses();
     test_compiled_table_names_catalog_schedules();
     test_route_coverage();
-    test_replaces_compiled();
+    test_beats_reference();
+    test_route_timing();
     test_builtin_parts();
     test_layering();
     test_simultaneous_updates();
@@ -1072,6 +1225,8 @@ int main() {
     test_trial_isolation();
     test_diagnostic_file();
     test_file_lookup();
+    test_projection_reference();
+    test_confirmed_overrides();
     test_local_dependencies();
     test_environment_variants();
     test_share_routes();

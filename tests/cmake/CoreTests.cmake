@@ -42,6 +42,10 @@ ninfer_add_test(ninfer_expert_tier_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_expert_tier.cpp"
   LIBRARIES ninfer_core)
 
+ninfer_add_test(ninfer_expert_map_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_expert_map.cpp"
+  LIBRARIES ninfer_core)
+
 ninfer_add_test(ninfer_expert_delivery_test STANDALONE
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_expert_delivery.cu"
   LIBRARIES ninfer_core)
@@ -165,9 +169,6 @@ if(NOT MSVC)
 endif()
 
 ninfer_add_test(ninfer_layout_test       SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_layout.cpp"
-  LIBRARIES ninfer_core)
-
-ninfer_add_test(ninfer_materialization_budget_test SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_materialization_budget.cpp"
   LIBRARIES ninfer_core)
 
 ninfer_add_test(ninfer_kv_cache_test
