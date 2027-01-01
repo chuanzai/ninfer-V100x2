@@ -1810,6 +1810,19 @@ std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
 }
 
 bool CallJson::take(char byte) {
+    if (tolerate_unescaped_quotes_ && quote_pending_) {
+        // A quote inside a string ends it only where JSON can go on: past whitespace, a comma, a
+        // colon of a name, or a closer. Any other quote is content the model left unescaped, so
+        // the string goes on; the text stays as written and `read_call` escapes the quotes.
+        if (is_format_whitespace(byte)) {
+            text_.push_back(byte);
+            return false;
+        }
+        quote_pending_ = false;
+        const bool ends_string = byte == ',' || byte == '}' || byte == ']' ||
+                                 (byte == ':' && string_is_key_);
+        in_string_ = !ends_string;
+    }
     if (in_string_ && !escaped_ && static_cast<unsigned char>(byte) < 0x20) {
         // A raw control byte inside a string is not JSON as written; escape it so the call survives.
         switch (byte) {
@@ -1837,9 +1850,16 @@ bool CallJson::take(char byte) {
         } else if (byte == '\\') {
             escaped_ = true;
         } else if (byte == '"') {
-            in_string_ = false;
+            if (tolerate_unescaped_quotes_) {
+                quote_pending_ = true;
+            } else {
+                in_string_ = false;
+            }
         }
         return false;
+    }
+    if (tolerate_unescaped_quotes_ && !is_format_whitespace(byte) && byte != '"') {
+        before_ = byte;
     }
     if (key_ == Key::Expected && !is_format_whitespace(byte)) {
         key_  = Key::Bare;
@@ -1858,16 +1878,22 @@ bool CallJson::take(char byte) {
             }
         }
         in_string_ = true;
-        key_       = Key::None;
+        if (tolerate_unescaped_quotes_) {
+            string_is_key_ = !containers_.empty() && containers_.back() == '{' &&
+                             (before_ == '{' || before_ == ',');
+        }
+        key_ = Key::None;
         return false;
     case '{':
     case '[':
         ++depth_;
+        if (tolerate_unescaped_quotes_) { containers_.push_back(byte); }
         key_ = byte == '{' && tool_ != nullptr && depth_ == arguments_depth_ ? Key::Expected
                                                                              : Key::None;
         return false;
     case '}':
     case ']':
+        if (tolerate_unescaped_quotes_ && !containers_.empty()) { containers_.pop_back(); }
         key_ = Key::None;
         return depth_ != 0 && --depth_ == 0;
     case ',':

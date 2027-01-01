@@ -112,7 +112,7 @@ Mistral5ToolCallDecoder::Mistral5ToolCallDecoder(
 
 void Mistral5ToolCallDecoder::begin_arguments() {
     mode_         = Mode::Arguments;
-    arguments_    = CallJson(declared_tool(trim(name_), contract_.get()));
+    arguments_    = CallJson(declared_tool(trim(name_), contract_.get()), 1, true);
     arguments_at_ = region_.size();
 }
 
@@ -169,7 +169,7 @@ bool Mistral5ToolCallDecoder::split_call() {
         if (tool == nullptr || !text.starts_with('{')) { return false; }
         const std::string_view first = trim(text.substr(1));
         if (first.empty() || first.front() == '\\' || first.front() == '}') { return false; }
-        CallJson json(tool);
+        CallJson json(tool, 1, true);
         const auto end =
             std::find_if(text.begin(), text.end(), [&](char byte) { return json.take(byte); });
         if (end == text.end()) { return true; }
@@ -188,7 +188,7 @@ bool Mistral5ToolCallDecoder::split_call() {
         ++splits_;
         pending_.insert(0, region_, at);
         region_.resize(at);
-        arguments_ = CallJson(declared_tool(trim(name_), contract_.get()));
+        arguments_ = CallJson(declared_tool(trim(name_), contract_.get()), 1, true);
         for (const char byte : trim(std::string_view(region_).substr(arguments_at_))) {
             (void)arguments_.take(byte);
         }

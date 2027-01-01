@@ -248,8 +248,11 @@ struct ParsedToolCallOutput {
 class CallJson {
 public:
     explicit CallJson(const ToolCallOutputContract::Tool* tool = nullptr,
-                      std::uint32_t arguments_depth            = 1)
-        : tool_(tool), arguments_depth_(arguments_depth) {}
+                      std::uint32_t arguments_depth            = 1,
+                      bool tolerate_unescaped_quotes          = false)
+        : tool_(tool),
+          arguments_depth_(arguments_depth),
+          tolerate_unescaped_quotes_(tolerate_unescaped_quotes) {}
 
     // Whether the value is complete with this byte.
     bool take(char byte);
@@ -275,6 +278,13 @@ private:
     Key key_             = Key::None;
     std::size_t bare_    = 0; // where the name without its opening quote begins
     std::string text_;
+    // Tolerating unescaped quotes inside strings: a quote ends its string only where JSON can go
+    // on after it, so it waits for the byte that follows.
+    bool tolerate_unescaped_quotes_;
+    bool quote_pending_ = false;  // a quote inside a string awaits the byte after it
+    bool string_is_key_ = false;  // the string being read is a name in an object
+    char before_        = 0;      // the last byte outside strings that was not whitespace
+    std::vector<char> containers_; // the open arrays and objects, outside strings
 };
 
 [[nodiscard]] std::shared_ptr<const ToolCallOutputContract>

@@ -787,6 +787,17 @@ void test_decoder() {
         expect(streamed.empty() && colon.tool_calls.size() == 1 &&
                    arguments_are(colon.tool_calls[0], {{"path", "say \"x\": 2 now"}}),
                "a quote before a colon in a value string is escaped: " + streamed);
+        // A quote that lost a name's opening quote inside a value string (the model's `offset":
+        // 195`) is content as well: the brace it used to let through no longer cuts the call.
+        streamed.clear();
+        const std::string misquoted =
+            R"([TOOL_CALLS]read_file[ARGS]{"path": "f("/a.swift");\nfoo(offset": 195, limit: 30)", "start_line": 1})";
+        const auto whole = run(misquoted, streamed);
+        expect(streamed.empty() && whole.tool_calls.size() == 1 &&
+                   arguments_are(whole.tool_calls[0],
+                                 {{"path", "f(\"/a.swift\");\nfoo(offset\": 195, limit: 30)"},
+                                  {"start_line", 1}}),
+               "a misquoted name inside a value string keeps the call whole: " + streamed);
         // A string that quotes a call without escapes stays content.
         streamed.clear();
         const std::string quoted =
