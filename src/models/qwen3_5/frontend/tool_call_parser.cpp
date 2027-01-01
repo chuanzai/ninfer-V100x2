@@ -1744,6 +1744,92 @@ std::optional<std::string> close_trailing_containers(std::string_view json) {
     return closed;
 }
 
+namespace {
+
+// Whether a quote inside a string can end it: after the quote JSON must still be able to go on
+// through the containers that are open. A comma after a quote is not enough on its own: a string
+// that holds code keeps its own `, command: "sleep 1"` inside the string, and the comma there is
+// followed by a name and a value that no JSON could read once the string had ended (`\` starts no
+// value).
+bool json_goes_on_after_quote(std::string_view json, std::size_t quote_at, bool key,
+                              const std::vector<char>& containers) {
+    const auto is_space = [](char byte) {
+        return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+    };
+    const auto skip_space = [&](std::size_t at) {
+        while (at < json.size() && is_space(json[at])) { ++at; }
+        return at;
+    };
+    const auto starts_value = [](char byte) {
+        return byte == '"' || byte == '\'' || byte == '{' || byte == '[' || byte == '-' ||
+               (byte >= '0' && byte <= '9') || byte == 't' || byte == 'f' || byte == 'n' ||
+               byte == 'T' || byte == 'F' || byte == 'N';
+    };
+    const auto is_name_byte = [](char byte) {
+        return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+               (byte >= '0' && byte <= '9') || byte == '_' || byte == '$';
+    };
+    const auto item_starts_at = [&](std::size_t at, char top) {
+        if (at >= json.size()) { return false; }
+        // A comma before the container's own closer is a trailing comma the repair drops.
+        if ((top == '{' && json[at] == '}') || (top == '[' && json[at] == ']')) { return true; }
+        if (top != '{') { return starts_value(json[at]); }
+        // An object needs a name, then a colon, then the first byte of a value.
+        if (json[at] == '"' || json[at] == '\'') {
+            const char name_quote = json[at++];
+            while (at < json.size()) {
+                if (json[at] == '\\') {
+                    at += 2;
+                    continue;
+                }
+                if (json[at] == name_quote) {
+                    ++at;
+                    break;
+                }
+                ++at;
+            }
+        } else {
+            while (at < json.size() && is_name_byte(json[at])) { ++at; }
+        }
+        at = skip_space(at);
+        if (at >= json.size() || json[at] != ':') { return false; }
+        at = skip_space(at + 1);
+        return at < json.size() && starts_value(json[at]);
+    };
+
+    std::vector<char> open = containers;
+    std::size_t at         = skip_space(quote_at + 1);
+    if (at >= json.size()) { return true; }
+    if (json[at] == ':' && key) { return true; }
+    if (json[at] == ',') {
+        if (open.empty()) { return false; }
+        return item_starts_at(skip_space(at + 1), open.back());
+    }
+    if (json[at] != '}' && json[at] != ']') { return false; }
+    // The quote closes the containers that end here; past them only a comma, another closer or
+    // the end of the text can follow.
+    while (true) {
+        at = skip_space(at);
+        if (at >= json.size()) { return true; }
+        const char byte = json[at];
+        if (byte == '}' || byte == ']') {
+            if (open.empty() || open.back() != (byte == '}' ? '{' : '[')) { return false; }
+            open.pop_back();
+            ++at;
+            continue;
+        }
+        if (byte == ',') {
+            if (open.empty()) { return false; }
+            const std::size_t next = skip_space(at + 1);
+            if (next >= json.size()) { return false; }
+            return item_starts_at(next, open.back());
+        }
+        return false;
+    }
+}
+
+} // namespace
+
 std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
     constexpr auto is_space_byte = [](char byte) {
         return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
@@ -1789,15 +1875,10 @@ std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
             out.push_back(byte);
             continue;
         }
-        // A quote inside a string ends it only where JSON can go on: past whitespace, a comma, a
-        // closer or the end of the text; a colon ends only a name in an object, as a value is
-        // never followed by one (so `{"offset": 1, x": 2}` keeps the inner quotes of its value).
-        std::size_t next = at + 1;
-        while (next < json.size() && is_space_byte(json[next])) { ++next; }
-        const char follower = next < json.size() ? json[next] : '\0';
-        const bool ends     = next == json.size() || follower == ',' || follower == '}' ||
-                          follower == ']' || (follower == ':' && key);
-        if (ends) {
+        // A quote inside a string ends it only where JSON can go on: past whitespace, a comma that
+        // is followed by a whole next member, a closer or the end of the text; a colon ends only a
+        // name in an object, as a value is never followed by one.
+        if (json_goes_on_after_quote(json, at, key, containers)) {
             in_string = false;
             out.push_back(byte);
         } else {
@@ -1924,11 +2005,8 @@ std::optional<std::string> repair_tool_json(std::string_view json, bool close_en
             continue;
         }
         if (byte == quote) {
-            // A quote ends its string only where JSON can go on after it.
-            const std::size_t next = skip_space(at + 1);
-            const bool ends = next >= json.size() || json[next] == ',' || json[next] == '}' ||
-                              json[next] == ']' || (json[next] == ':' && key);
-            if (ends) {
+            // A quote ends its string only where JSON can still go on after it.
+            if (json_goes_on_after_quote(json, at, key, containers)) {
                 in_string = false;
                 out.push_back('"');
                 changed = changed || quote != '"';

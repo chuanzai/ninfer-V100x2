@@ -824,6 +824,20 @@ void test_decoder() {
                        arguments_are(fixed.tool_calls[0], expected),
                    "mis-written arguments are repaired: " + text + " -> " + streamed);
         }
+        // A quote left bare inside a code argument that is followed by a comma and a command of
+        // its own: the comma after the quote is not the end of the code string, because the
+        // command that follows (`\"sleep 1\"`) is no JSON value.
+        streamed.clear();
+        const std::string mixed = R"~([TOOL_CALLS]get_weather[ARGS]{"city": "await tools.bash({ description: "Allow click", command: \"sleep 1\", timeoutMs: 1000 });", "days": 2})~";
+        const auto code        = run(mixed, streamed);
+        expect(streamed.empty() && code.tool_calls.size() == 1 &&
+                   arguments_are(code.tool_calls[0],
+                                 {{"city",
+                                   "await tools.bash({ description: \"Allow click\", "
+                                   "command: \"sleep 1\", timeoutMs: 1000 });"},
+                                  {"days", 2}}),
+               "a bare quote before a comma and a command keeps the code string whole: " +
+                   streamed);
     }
     {
         // A forced call: the prompt holds `[TOOL_CALLS]get_weather[ARGS]`.
