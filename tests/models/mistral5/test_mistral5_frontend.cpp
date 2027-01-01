@@ -805,6 +805,25 @@ void test_decoder() {
         const auto kept = run(quoted, streamed);
         expect(kept.tool_calls.empty() && streamed == quoted,
                "a call quoted without escapes stays content: " + streamed);
+        // The other ways the models mis-write the arguments: a single-quoted string, a backslash
+        // that starts no JSON escape, a bare name, a Python literal, a trailing comma, and the
+        // brace the turn's end left out.
+        for (const auto& [text, expected] :
+             std::vector<std::pair<std::string, Json>>{
+                 {R"([TOOL_CALLS]read_file[ARGS]{"path": 'C:\Users\a',})",
+                  Json{{"path", "C:\\Users\\a"}}},
+                 {R"([TOOL_CALLS]read_file[ARGS]{path: "a"})", Json{{"path", "a"}}},
+                 {R"([TOOL_CALLS]get_weather[ARGS]{"city": True})", Json{{"city", true}}},
+                 {R"([TOOL_CALLS]read_file[ARGS]{"path": "a", "start_line": 2,})",
+                  Json{{"path", "a"}, {"start_line", 2}}},
+                 {R"([TOOL_CALLS]read_file[ARGS]{"path": "a")", Json{{"path", "a"}}},
+             }) {
+            streamed.clear();
+            const auto fixed = run(text, streamed);
+            expect(streamed.empty() && fixed.tool_calls.size() == 1 &&
+                       arguments_are(fixed.tool_calls[0], expected),
+                   "mis-written arguments are repaired: " + text + " -> " + streamed);
+        }
     }
     {
         // A forced call: the prompt holds `[TOOL_CALLS]get_weather[ARGS]`.

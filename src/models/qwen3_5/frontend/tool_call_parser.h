@@ -240,6 +240,13 @@ struct ParsedToolCallOutput {
 // quote was escaped.
 [[nodiscard]] std::optional<std::string> escape_inner_string_quotes(std::string_view json);
 
+// A tool call's argument object repaired from the ways models commonly break its JSON:
+// quotes left unescaped inside strings; a string written with single quotes; a bare name where
+// a name must be (a key, or Python's True/False/None); raw control bytes inside strings; a
+// backslash that starts no JSON escape; a trailing comma before a closer; and, with `close_end`,
+// a string or the closers that the model's own end cut off. Nothing when no change was needed.
+[[nodiscard]] std::optional<std::string> repair_tool_json(std::string_view json, bool close_end);
+
 // A call's JSON, read a byte at a time: where its value ends, and its text with the opening quotes
 // that the model left out of parameter names (`{"path": "a", line": 1}`) and the raw control
 // bytes inside strings escaped (`\n`, `\r`, `\t`, `\b`, `\f`, and `\u00XX` for the rest). Only a

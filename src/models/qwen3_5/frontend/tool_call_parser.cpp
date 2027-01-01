@@ -1809,6 +1809,178 @@ std::optional<std::string> escape_inner_string_quotes(std::string_view json) {
     return out;
 }
 
+std::optional<std::string> repair_tool_json(std::string_view json, bool close_end) {
+    constexpr auto is_space = [](char byte) {
+        return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+    };
+    constexpr auto is_digit = [](char byte) { return byte >= '0' && byte <= '9'; };
+    constexpr auto is_alpha = [](char byte) {
+        return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+    };
+    constexpr auto is_hex = [](char byte) {
+        return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') ||
+               (byte >= 'A' && byte <= 'F');
+    };
+    std::string out;
+    out.reserve(json.size() + 16);
+    std::vector<char> containers; // the open arrays and objects, outside strings
+    char before    = 0;           // the last byte outside strings that was not whitespace
+    bool in_string = false;
+    bool key       = false;       // the string being read is a name in an object
+    char quote     = '"';         // the quote the string was opened with
+    bool changed   = false;
+
+    const auto skip_space = [&](std::size_t at) {
+        while (at < json.size() && is_space(json[at])) { ++at; }
+        return at;
+    };
+
+    for (std::size_t at = 0; at < json.size(); ++at) {
+        const char byte = json[at];
+        if (!in_string) {
+            if (is_space(byte)) {
+                out.push_back(byte);
+                continue;
+            }
+            if (byte == '"' || byte == '\'') {
+                quote     = byte;
+                key       = !containers.empty() && containers.back() == '{' &&
+                            (before == '{' || before == ',');
+                in_string = true;
+                changed   = changed || byte != '"';
+                out.push_back('"');
+                continue;
+            }
+            if (is_alpha(byte) || byte == '_' || byte == '$') {
+                std::size_t end = at + 1;
+                while (end < json.size() && (is_alpha(json[end]) || is_digit(json[end]) ||
+                                             json[end] == '_' || json[end] == '$' ||
+                                             json[end] == '.' || json[end] == '-')) {
+                    ++end;
+                }
+                const std::string_view token = json.substr(at, end - at);
+                const bool name_slot = !containers.empty() && containers.back() == '{' &&
+                                       (before == '{' || before == ',');
+                if (token == "True" || token == "False" || token == "None") {
+                    out.append(token == "True" ? "true"
+                                               : (token == "False" ? "false" : "null"));
+                    changed = true;
+                } else if (name_slot) {
+                    out.push_back('"');
+                    out.append(token);
+                    out.push_back('"');
+                    changed = true;
+                } else {
+                    out.append(token);
+                }
+                before = 'x';
+                at     = end - 1;
+                continue;
+            }
+            if (byte == ',') {
+                // A comma right before a closer is no value separator.
+                const std::size_t next = skip_space(at + 1);
+                if (next < json.size() && (json[next] == '}' || json[next] == ']')) {
+                    changed = true;
+                    continue;
+                }
+                out.push_back(byte);
+                before = byte;
+                continue;
+            }
+            if (byte == '{' || byte == '[') {
+                containers.push_back(byte);
+            } else if ((byte == '}' || byte == ']') && !containers.empty()) {
+                containers.pop_back();
+            }
+            out.push_back(byte);
+            before = byte;
+            continue;
+        }
+        if (byte == '\\') {
+            const char next = at + 1 < json.size() ? json[at + 1] : '\0';
+            bool valid = next == '"' || next == '\\' || next == '/' || next == 'b' ||
+                         next == 'f' || next == 'n' || next == 'r' || next == 't';
+            if (next == 'u' && at + 6 <= json.size()) {
+                valid = true;
+                for (std::size_t k = at + 2; k < at + 6; ++k) {
+                    valid = valid && is_hex(json[k]);
+                }
+            }
+            if (valid) {
+                out.push_back(byte);
+                if (next == 'u') {
+                    out.append(json.substr(at + 1, 5));
+                    at += 5;
+                } else {
+                    out.push_back(next);
+                    ++at;
+                }
+                continue;
+            }
+            // A backslash that starts no JSON escape is content: escape the backslash.
+            out.append("\\\\");
+            changed = true;
+            continue;
+        }
+        if (byte == quote) {
+            // A quote ends its string only where JSON can go on after it.
+            const std::size_t next = skip_space(at + 1);
+            const bool ends = next >= json.size() || json[next] == ',' || json[next] == '}' ||
+                              json[next] == ']' || (json[next] == ':' && key);
+            if (ends) {
+                in_string = false;
+                out.push_back('"');
+                changed = changed || quote != '"';
+            } else if (quote == '"') {
+                out.append("\\\"");
+                changed = true;
+            } else {
+                out.push_back('\'');
+            }
+            continue;
+        }
+        if (byte == '"') { // a double quote inside a single-quoted string
+            out.append("\\\"");
+            changed = true;
+            continue;
+        }
+        if (static_cast<unsigned char>(byte) < 0x20) {
+            switch (byte) {
+            case '\b': out.append("\\b"); break;
+            case '\f': out.append("\\f"); break;
+            case '\n': out.append("\\n"); break;
+            case '\r': out.append("\\r"); break;
+            case '\t': out.append("\\t"); break;
+            default: {
+                static constexpr char kHex[] = "0123456789abcdef";
+                const auto value             = static_cast<unsigned char>(byte);
+                out.append("\\u00");
+                out.push_back(kHex[value >> 4]);
+                out.push_back(kHex[value & 0x0f]);
+                break;
+            }
+            }
+            changed = true;
+            continue;
+        }
+        out.push_back(byte);
+    }
+    if (in_string && close_end) {
+        out.push_back('"');
+        in_string = false;
+        changed   = true;
+    }
+    if (close_end) {
+        for (auto it = containers.rbegin(); it != containers.rend(); ++it) {
+            out.push_back(*it == '{' ? '}' : ']');
+            changed = true;
+        }
+    }
+    if (!changed) { return std::nullopt; }
+    return out;
+}
+
 bool CallJson::take(char byte) {
     if (tolerate_unescaped_quotes_ && quote_pending_) {
         // A quote inside a string ends it only where JSON can go on: past whitespace, a comma, a

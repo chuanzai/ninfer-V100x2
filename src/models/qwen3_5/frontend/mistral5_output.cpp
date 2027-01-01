@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -120,23 +121,27 @@ bool Mistral5ToolCallDecoder::read_call(bool ended) {
     Json arguments = text::parse_exact_json(arguments_.text());
     bool repaired  = arguments_.repaired();
     if (!arguments.is_object()) {
-        // A quote the model left unescaped inside a string breaks the JSON as written; the call
-        // is read from the escaped text when that is all it takes. Argument text that quotes the
-        // call's own marker stays text: an argument holding a call is not that call.
-        const std::optional<std::string> escaped =
-            arguments_.text().find(kMistral5CallOpen) == std::string::npos
-                ? escape_inner_string_quotes(arguments_.text())
-                : std::nullopt;
+        // A quote the model left unescaped inside a string breaks the JSON as written, and so do
+        // the other ways it mis-writes the arguments; the call is read from the repaired text
+        // when that is all it takes. Argument text that quotes the call's own marker stays text:
+        // an argument holding a call is not that call.
         std::vector<std::string> candidates;
-        if (escaped) { candidates.push_back(*escaped); }
-        if (ended) {
-            if (escaped) {
-                if (const auto closed = close_trailing_containers(*escaped)) {
-                    candidates.push_back(*closed);
+        if (arguments_.text().find(kMistral5CallOpen) == std::string::npos) {
+            if (const auto repaired_text = repair_tool_json(arguments_.text(), ended)) {
+                candidates.push_back(*repaired_text);
+            }
+            if (const auto escaped = escape_inner_string_quotes(arguments_.text())) {
+                candidates.push_back(*escaped);
+                if (ended) {
+                    if (const auto closed = close_trailing_containers(*escaped)) {
+                        candidates.push_back(*closed);
+                    }
                 }
             }
-            if (const auto closed = close_trailing_containers(arguments_.text())) {
-                candidates.push_back(*closed);
+            if (ended) {
+                if (const auto closed = close_trailing_containers(arguments_.text())) {
+                    candidates.push_back(*closed);
+                }
             }
         }
         for (const std::string& candidate : candidates) {
@@ -148,7 +153,15 @@ bool Mistral5ToolCallDecoder::read_call(bool ended) {
         }
     }
     const std::string name(trim(name_));
-    if (!arguments.is_object() || name.empty()) { return false; }
+    if (!arguments.is_object() || name.empty()) {
+        // A call that even the repairs could not read: leave a sample behind for diagnosis.
+        std::string sample = arguments_.text().substr(0, 240);
+        for (char& byte : sample) {
+            if (byte == '\n' || byte == '\r') { byte = ' '; }
+        }
+        std::fprintf(stderr, "[mistral5] malformed call arguments: %s\n", sample.c_str());
+        return false;
+    }
     calls_.push_back(
         GeneratedToolCall{.name = name, .arguments_json = text::dump_exact_json(arguments)});
     ++diagnostics_.structured_call_count;
