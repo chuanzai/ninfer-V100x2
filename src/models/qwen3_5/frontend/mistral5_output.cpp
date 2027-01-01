@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -154,7 +156,18 @@ bool Mistral5ToolCallDecoder::read_call(bool ended) {
     }
     const std::string name(trim(name_));
     if (!arguments.is_object() || name.empty()) {
-        // A call that even the repairs could not read: leave a sample behind for diagnosis.
+        // A call that even the repairs could not read: keep the whole argument text (and its head
+        // in the log) so a new way the model breaks the JSON can be read back and covered by a
+        // repair rule.
+        if (std::ofstream dump("/tmp/ninfer-malformed-calls.txt",
+                               std::ios::app | std::ios::binary);
+            dump) {
+            const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count();
+            dump << "--- " << stamp << " " << name << " " << arguments_.text().size() << "\n"
+                 << arguments_.text() << "\n";
+        }
         std::string sample = arguments_.text().substr(0, 240);
         for (char& byte : sample) {
             if (byte == '\n' || byte == '\r') { byte = ' '; }
